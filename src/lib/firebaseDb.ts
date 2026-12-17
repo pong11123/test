@@ -991,6 +991,23 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
     if (method === 'POST' && urlPath === '/api/leaves') {
       const empId = Number(body.employeeId);
       const ltId = Number(body.leaveTypeId);
+      const callerSnap = await getDoc(doc(db, 'userAccounts', fbUser.uid));
+      const caller = callerSnap.exists() ? callerSnap.data() : null;
+      const callerPrivileged =
+        isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) ||
+        caller?.role === 'admin' ||
+        caller?.role === 'head' ||
+        caller?.role === 'approver' ||
+        caller?.canManageStaff === true ||
+        caller?.canApproveHead === true ||
+        caller?.canApproveFinal === true;
+      if (!callerPrivileged && caller?.employeeId !== empId) {
+        return jsonResponse(
+          { error: 'กรุณาให้ผู้ดูแลระบบเชื่อมโยงบัญชีกับรหัสเจ้าหน้าที่ของท่านก่อนยื่นใบลา' },
+          403,
+        );
+      }
+
       const empSnap = await getDoc(doc(db, 'employees', String(empId)));
       const ltSnap = await getDoc(doc(db, 'leaveTypes', String(ltId)));
       if (!empSnap.exists() || !ltSnap.exists()) {
@@ -1342,13 +1359,16 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       const policies = (
         await listDocs<LeavePolicy>('leavePolicies', where('id', '>=', 0), limit(200))
       ).filter((p) => p.employmentTypeId === created.employmentTypeId && p.isActive);
+      const currentFiscalYear = getThaiFiscalYear(
+        new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(new Date()),
+      );
       for (const p of policies) {
         const bId = nextNumericId();
         await setDoc(doc(db, 'leaveBalances', String(bId)), {
           id: bId,
           employeeId: id,
           leaveTypeId: p.leaveTypeId,
-          fiscalYear: 2570,
+          fiscalYear: currentFiscalYear,
           entitledDays: p.annualQuota,
           carriedDays: 0,
           usedDays: 0,
@@ -1586,6 +1606,41 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       for (const d of notifSnaps.docs) {
         await updateDoc(d.ref, { isRead: true });
       }
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && urlPath === '/api/admin/reset-test-leaves') {
+      const callerSnap = await getDoc(doc(db, 'userAccounts', fbUser.uid));
+      const caller = callerSnap.exists() ? callerSnap.data() : null;
+      const isAdminCaller =
+        isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) || caller?.role === 'admin';
+      if (!isAdminCaller) {
+        return jsonResponse({ error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่สามารถล้างข้อมูลใบลาทดลองได้' }, 403);
+      }
+
+      const [reqSnaps, apSnaps, attSnaps, notifSnaps, balSnaps] = await Promise.all([
+        getDocs(query(collection(db, 'leaveRequests'), limit(500))),
+        getDocs(query(collection(db, 'leaveApprovals'), limit(500))),
+        getDocs(query(collection(db, 'leaveAttachments'), limit(500))),
+        getDocs(query(collection(db, 'notifications'), limit(500))),
+        getDocs(query(collection(db, 'leaveBalances'), limit(500))),
+      ]);
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      for (const d of reqSnaps.docs) ops.push((b) => b.delete(d.ref));
+      for (const d of apSnaps.docs) ops.push((b) => b.delete(d.ref));
+      for (const d of attSnaps.docs) ops.push((b) => b.delete(d.ref));
+      for (const d of notifSnaps.docs) ops.push((b) => b.delete(d.ref));
+      for (const d of balSnaps.docs) {
+        ops.push((b) => b.update(d.ref, { usedDays: 0, pendingDays: 0 }));
+      }
+      await commitInBatches(ops);
+      await appendAuditLog(
+        'RESET_TEST_DATA_FOR_PRODUCTION',
+        'system',
+        'production',
+        'ล้างข้อมูลใบลาทดลอง ประวัติอนุมัติ และการแจ้งเตือน เพื่อเริ่มใช้งานจริง (คงรายชื่อบุคลากรและสิทธิ์เดิม)',
+      );
       return jsonResponse({ ok: true });
     }
 

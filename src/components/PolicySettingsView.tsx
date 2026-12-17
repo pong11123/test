@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, Edit3, Plus, Save, X } from 'lucide-react';
+import { AlertTriangle, Edit3, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { formatThaiDate } from '../shared/leaveCalculations.ts';
 import type { BootstrapData, LeavePolicy } from '../types/leave.ts';
@@ -46,6 +46,9 @@ export function PolicySettingsView({ data, onRefresh }: PolicySettingsViewProps)
     data.systemSettings['approver_position'] || '',
   );
   const [fiscalYear, setFiscalYear] = useState(data.systemSettings['fiscal_year'] || '2570');
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const isAdmin = data.currentUser?.role === 'admin';
 
   const selectedEmpType = data.employmentTypes.find((e) => e.id === selectedEmpTypeId);
   const policiesForType = data.leavePolicies.filter(
@@ -396,6 +399,79 @@ export function PolicySettingsView({ data, onRefresh }: PolicySettingsViewProps)
           </div>
         </div>
       </div>
+
+      {isAdmin && (
+        <div className="bg-white border border-amber-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-slate-900">
+              เตรียมความพร้อมสำหรับใช้งานจริง (ล้างข้อมูลใบลาทดลอง)
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+              ลบใบลาตัวอย่าง ประวัติการอนุมัติทดลอง และรีเซ็ตยอดวันลาที่ใช้ไปแล้ว/รอพิจารณาของบุคลากรให้เป็น 0
+              โดยยังคงรายชื่อบุคลากรทั้ง 40 ราย รูปถ่าย สิทธิการลา วันหยุด และบัญชีผู้ใช้งานไว้ครบถ้วน
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setConfirmResetOpen(true)}
+            className="px-4 py-2.5 text-xs font-medium text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>ล้างข้อมูลใบลาทดลอง</span>
+          </button>
+        </div>
+      )}
+
+      {confirmResetOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-lg bg-amber-100 text-amber-800 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">ยืนยันการล้างข้อมูลใบลาทดลอง</h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  รายการใบลาทั้งหมดที่มีอยู่ตอนนี้ ประวัติอนุมัติ และการแจ้งเตือนจะถูกลบออก และยอดวันลาที่ใช้ไป/รอพิจารณาจะถูกตั้งกลับเป็น 0 (ข้อมูลบุคลากรทั้ง 40 รายและสิทธิ์ผู้ใช้งานจะไม่ถูกลบ)
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={resetting}
+                onClick={() => setConfirmResetOpen(false)}
+                className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={resetting}
+                onClick={async () => {
+                  setResetting(true);
+                  try {
+                    const res = await authFetch('/api/admin/reset-test-leaves', { method: 'POST' });
+                    const json = await res.json();
+                    if (!res.ok) throw new Error(json.error || 'ล้างข้อมูลไม่สำเร็จ');
+                    setConfirmResetOpen(false);
+                    setMsg({ type: 'ok', text: 'ล้างข้อมูลใบลาทดลองและรีเซ็ตยอดวันลาเรียบร้อย พร้อมใช้งานจริงแล้ว' });
+                    await onRefresh();
+                  } catch (err) {
+                    setMsg({ type: 'err', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+                    setConfirmResetOpen(false);
+                  } finally {
+                    setResetting(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {resetting ? 'กำลังล้างข้อมูล...' : 'ยืนยันล้างข้อมูลเพื่อใช้งานจริง'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal: Edit/Create Leave Policy */}
       {policyModalOpen && (

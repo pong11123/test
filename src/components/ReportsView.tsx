@@ -35,7 +35,9 @@ const REPORT_LIST: Array<{ id: ReportId; label: string }> = [
 export function ReportsView({ data }: ReportsViewProps) {
   const [viewMode, setViewMode] = useState<'reports' | 'audit'>('reports');
   const [reportId, setReportId] = useState<ReportId>('individual');
-  const [monthFilter, setMonthFilter] = useState('2026-12');
+  const [monthFilter, setMonthFilter] = useState(() =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(new Date()).slice(0, 7),
+  );
   const [deptFilter, setDeptFilter] = useState('all');
 
   const getEmp = (id: number) => data.employees.find((e) => e.id === id);

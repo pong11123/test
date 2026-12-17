@@ -29,8 +29,19 @@ export function LeaveRequestFormView({
   todayIso,
   onSuccess,
 }: LeaveRequestFormViewProps) {
+  const canPickAnyStaff = Boolean(
+    data.currentUser &&
+      (data.currentUser.role === 'admin' ||
+        data.currentUser.role === 'head' ||
+        data.currentUser.role === 'approver' ||
+        data.currentUser.canManageStaff ||
+        data.currentUser.canApproveHead ||
+        data.currentUser.canApproveFinal),
+  );
+  const isUnlinkedStaff = !canPickAnyStaff && !data.currentUser?.employeeId;
+
   const defaultEmpId =
-    data.currentUser?.employeeId ?? data.employees[0]?.id ?? 0;
+    data.currentUser?.employeeId ?? (canPickAnyStaff ? (data.employees[0]?.id ?? 0) : 0);
 
   const [employeeId, setEmployeeId] = useState<number>(defaultEmpId);
   const [leaveTypeId, setLeaveTypeId] = useState<number>(data.leaveTypes[2]?.id ?? data.leaveTypes[0]?.id ?? 1);
@@ -290,6 +301,12 @@ export function LeaveRequestFormView({
               1. ข้อมูลเจ้าหน้าที่ผู้ยื่นลา
             </h2>
 
+            {isUnlinkedStaff && (
+              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                บัญชีของคุณยังไม่ได้เชื่อมโยงกับรหัสเจ้าหน้าที่ในระบบ กรุณาแจ้งผู้ดูแลระบบ (หน้า <strong>สิทธิ์ผู้ใช้งาน</strong>) เพื่อผูกบัญชีกับรายชื่อเจ้าหน้าที่ของท่านก่อนยื่นใบลา
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -297,6 +314,7 @@ export function LeaveRequestFormView({
                 </label>
                 <select
                   value={employeeId}
+                  disabled={!canPickAnyStaff}
                   onChange={(e) => {
                     const nextId = Number(e.target.value);
                     setEmployeeId(nextId);
@@ -304,8 +322,9 @@ export function LeaveRequestFormView({
                     setContactInfo(nextEmp?.phone || '');
                     setReplacementEmployeeId('');
                   }}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-teal-600"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-teal-600 disabled:bg-slate-100 disabled:text-slate-600"
                 >
+                  {isUnlinkedStaff && <option value={0}>-- รอผู้ดูแลระบบเชื่อมโยงรหัสเจ้าหน้าที่ --</option>}
                   {data.employees
                     .filter((e) => e.employmentStatus === 'active')
                     .map((emp) => (
@@ -524,7 +543,7 @@ export function LeaveRequestFormView({
           <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-end gap-3">
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || isUnlinkedStaff}
               onClick={() => handleSubmit('draft')}
               className="px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
             >
@@ -532,7 +551,7 @@ export function LeaveRequestFormView({
             </button>
             <button
               type="button"
-              disabled={submitting || Boolean(manpower?.hasSelfOverlap)}
+              disabled={submitting || isUnlinkedStaff || Boolean(manpower?.hasSelfOverlap)}
               onClick={() => handleSubmit('pending_head')}
               className="px-5 py-2.5 text-sm font-medium text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-lg transition-colors inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
             >

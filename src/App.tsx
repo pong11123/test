@@ -98,7 +98,9 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
 
-  const todayIso = '2026-12-16';
+  const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(
+    new Date(),
+  );
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
