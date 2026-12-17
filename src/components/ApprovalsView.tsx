@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   FileText,
+  Printer,
   RotateCcw,
   ShieldCheck,
   Users,
@@ -11,6 +12,7 @@ import {
 import { authFetch } from '../lib/firebase.ts';
 import { formatThaiDate, formatThaiDateTime, getThaiFiscalYear } from '../shared/leaveCalculations.ts';
 import type { BootstrapData, LeaveRequest } from '../types/leave.ts';
+import { LeaveRequestDetailModal } from './LeaveRequestDetailModal.tsx';
 import { StaffAvatar } from './StaffAvatar.tsx';
 import { StatusText } from './StatusText.tsx';
 
@@ -25,6 +27,7 @@ export function ApprovalsView({ data, onRefresh }: ApprovalsViewProps) {
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [printReq, setPrintReq] = useState<LeaveRequest | null>(null);
 
   const step1List = data.leaveRequests.filter((r) => r.status === 'pending_head');
   const step2List = data.leaveRequests.filter(
@@ -163,7 +166,7 @@ export function ApprovalsView({ data, onRefresh }: ApprovalsViewProps) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 no-print">
         <div>
           <p className="text-xs font-medium text-teal-700">
             ระบบอนุมัติ 2 ระดับ · หัวหน้ากลุ่มงานและผู้มีอำนาจอนุมัติ
@@ -224,7 +227,7 @@ export function ApprovalsView({ data, onRefresh }: ApprovalsViewProps) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start no-print">
         {/* Left Queue List */}
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700">
@@ -310,7 +313,17 @@ export function ApprovalsView({ data, onRefresh }: ApprovalsViewProps) {
                     </p>
                   </div>
                 </div>
-                <StatusText status={selectedReq.status} />
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPrintReq(selectedReq)}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>แบบฟอร์มราชการ</span>
+                  </button>
+                  <StatusText status={selectedReq.status} />
+                </div>
               </div>
 
               {/* Core Details Grid */}
@@ -543,6 +556,15 @@ export function ApprovalsView({ data, onRefresh }: ApprovalsViewProps) {
           )}
         </div>
       </div>
+      {printReq && (
+        <LeaveRequestDetailModal
+          data={data}
+          request={printReq}
+          initialMode="print"
+          onClose={() => setPrintReq(null)}
+          onRefresh={onRefresh}
+        />
+      )}
     </div>
   );
 }

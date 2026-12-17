@@ -20,11 +20,12 @@ import {
 import type { BootstrapData, LeaveRequest } from '../types/leave.ts';
 import { StaffAvatar } from './StaffAvatar.tsx';
 import { StatusText } from './StatusText.tsx';
+import { OfficialSurinLeaveForm } from './OfficialSurinLeaveForm.tsx';
 
 interface LeaveRequestDetailModalProps {
   data: BootstrapData;
   request: LeaveRequest;
-  initialMode?: 'view' | 'edit' | 'cancel' | 'delete';
+  initialMode?: 'view' | 'edit' | 'cancel' | 'delete' | 'print';
   onClose: () => void;
   onRefresh: () => Promise<void>;
 }
@@ -36,7 +37,7 @@ export function LeaveRequestDetailModal({
   onClose,
   onRefresh,
 }: LeaveRequestDetailModalProps) {
-  const [printMode, setPrintMode] = useState(false);
+  const [printMode, setPrintMode] = useState(initialMode === 'print');
   const [isEditing, setIsEditing] = useState(initialMode === 'edit');
   const [confirmKind, setConfirmKind] = useState<'cancel' | 'delete' | null>(
     initialMode === 'cancel' ? 'cancel' : initialMode === 'delete' ? 'delete' : null,
@@ -215,8 +216,8 @@ export function LeaveRequestDetailModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-xl border border-slate-200 max-w-3xl w-full p-6 space-y-5 my-8 shadow-xl">
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto official-print-backdrop">
+      <div className="bg-white rounded-xl border border-slate-200 max-w-4xl w-full p-6 space-y-5 my-8 shadow-xl official-print-card">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 pb-3 no-print">
           <div className="flex items-center gap-3 min-w-0">
@@ -259,95 +260,21 @@ export function LeaveRequestDetailModal({
         )}
 
         {printMode ? (
-          <div className="space-y-5 text-sm text-slate-900 p-4 border border-slate-300 rounded-lg bg-white">
-            <div className="text-center space-y-1">
-              <div className="text-base font-bold">แบบใบขออนุญาตลา</div>
-              <div className="text-xs text-slate-600">
-                กลุ่มงานโครงสร้างพื้นฐานและวิศวกรรมการแพทย์ โรงพยาบาลสุรินทร์
-              </div>
-              <div className="text-xs font-mono-num text-slate-500">
-                เลขที่คำขอ: {request.requestNo}
-              </div>
+          <div className="space-y-4">
+            <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-xs text-slate-600 no-print">
+              <span>
+                แบบฟอร์มราชการโรงพยาบาลสุรินทร์ ({lt?.code === 'VACATION' ? 'FM-HUM-014 แบบใบลาพักผ่อน' : 'FM-HUM-013 แบบใบลาป่วย/กิจส่วนตัว/คลอดบุตร'})
+              </span>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-4 py-2 bg-[#0F2942] hover:bg-[#173A5E] text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>สั่งพิมพ์ / บันทึกเป็น PDF</span>
+              </button>
             </div>
-
-            <div className="space-y-4">
-              <div className="text-right text-xs">
-                วันที่ยื่นคำขอ: {formatThaiDate(request.createdAt.slice(0, 10))}
-              </div>
-              <div className="space-y-1.5 leading-relaxed">
-                <p>
-                  <strong>เรื่อง:</strong> ขอ{lt?.nameTh}
-                </p>
-                <p>
-                  <strong>เรียน:</strong>{' '}
-                  {data.systemSettings['approver_position'] || 'ผู้อำนวยการโรงพยาบาลสุรินทร์'} (ผ่าน{' '}
-                  {data.systemSettings['head_position'] || 'หัวหน้ากลุ่มงานฯ'})
-                </p>
-                <p className="pt-2">
-                  ข้าพเจ้า <strong>{emp ? `${emp.prefix}${emp.firstName} ${emp.lastName}` : '-'}</strong>{' '}
-                  รหัสบุคลากร <span className="font-mono-num">{emp?.employeeCode}</span>{' '}
-                  ประเภทการจ้างงาน <strong>{et?.nameTh}</strong> ตำแหน่ง <strong>{pos?.titleTh}</strong>{' '}
-                  สังกัด <strong>{dept?.nameTh}</strong>
-                </p>
-                <p>
-                  ขออนุญาต <strong>{lt?.nameTh}</strong> เนื่องจาก {request.reason}
-                </p>
-                <p>
-                  ตั้งแต่วันที่ <strong>{formatThaiDate(request.startDate)}</strong> (
-                  {DAY_PERIOD_LABELS[request.startPeriod]}) ถึงวันที่{' '}
-                  <strong>{formatThaiDate(request.endDate)}</strong> (
-                  {DAY_PERIOD_LABELS[request.endPeriod]}) มีกำหนด{' '}
-                  <strong className="font-mono-num">{request.totalDays}</strong> วันทำการ
-                </p>
-                <p>
-                  ในระหว่างลามอบหมายให้{' '}
-                  <strong>{rep ? `${rep.prefix}${rep.firstName} ${rep.lastName}` : '-'}</strong>{' '}
-                  เป็นผู้ปฏิบัติงานแทน และติดต่อข้าพเจ้าได้ที่ {request.contactInfo || '-'}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-6 pt-6 border-t border-slate-200 text-xs">
-                <div className="space-y-2 border border-slate-200 p-3 rounded">
-                  <div className="font-semibold">ความเห็นหัวหน้ากลุ่มงาน (ขั้นที่ 1)</div>
-                  {approvals.find((a) => a.stepLevel === 1) ? (
-                    <>
-                      <div>ผลพิจารณา: {approvals.find((a) => a.stepLevel === 1)?.action}</div>
-                      <div>ความเห็น: {approvals.find((a) => a.stepLevel === 1)?.comment || '-'}</div>
-                      <div className="pt-2">
-                        ลงชื่อ {approvals.find((a) => a.stepLevel === 1)?.approverName}
-                      </div>
-                    </>
-                  ) : (
-                    <div className="text-slate-400">รอการพิจารณา</div>
-                  )}
-                </div>
-                <div className="space-y-2 border border-slate-200 p-3 rounded">
-                  <div className="font-semibold">คำสั่งผู้มีอำนาจอนุมัติ (ขั้นที่ 2)</div>
-                  {approvals.find((a) => a.stepLevel === 2) ? (
-                    <>
-                      <div>ผลพิจารณา: {approvals.find((a) => a.stepLevel === 2)?.action}</div>
-                      <div>ความเห็น: {approvals.find((a) => a.stepLevel === 2)?.comment || '-'}</div>
-                      <div className="pt-2">
-                        ลงชื่อ {approvals.find((a) => a.stepLevel === 2)?.approverName}
-                      </div>
-                    </>
-                  ) : (
-                    <div className="text-slate-400">รอการอนุมัติ</div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex justify-end pt-2 no-print">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="px-4 py-2 bg-[#0F2942] text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>สั่งพิมพ์ / บันทึกเป็น PDF</span>
-                </button>
-              </div>
-            </div>
+            <OfficialSurinLeaveForm data={data} request={request} />
           </div>
         ) : (
           <div className="space-y-5">

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Ban, Edit3, Eye, Search, Trash2 } from 'lucide-react';
+import { Ban, Edit3, Eye, Printer, Search, Trash2 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
 import {
   formatThaiDate,
@@ -23,7 +23,7 @@ export function LeaveRequestsListView({ data, onRefresh }: LeaveRequestsListView
   const [empTypeFilter, setEmpTypeFilter] = useState<string>('all');
   const [modalState, setModalState] = useState<{
     req: LeaveRequest;
-    mode: 'view' | 'edit' | 'cancel' | 'delete';
+    mode: 'view' | 'edit' | 'cancel' | 'delete' | 'print';
   } | null>(null);
 
   const isAdmin = data.currentUser?.role === 'admin';
@@ -203,6 +203,14 @@ export function LeaveRequestsListView({ data, onRefresh }: LeaveRequestsListView
                           >
                             <Eye className="w-3.5 h-3.5" />
                             <span>รายละเอียด</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setModalState({ req, mode: 'print' })}
+                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
+                            title="พิมพ์แบบฟอร์มราชการ (FM-HUM-013 / FM-HUM-014)"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
                           </button>
                           {canEdit && (
                             <button
