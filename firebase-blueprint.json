@@ -1,0 +1,478 @@
+{
+  "entities": {
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Marker document granting administrator privilege for a user UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Registered application user account with username, role, and granular permissions",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9._\\-@]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["staff", "head", "approver", "admin"] },
+        "employeeId": { "type": "integer" },
+        "departmentId": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
+        "canSubmitLeave": { "type": "boolean" },
+        "canApproveHead": { "type": "boolean" },
+        "canApproveFinal": { "type": "boolean" },
+        "canManageStaff": { "type": "boolean" },
+        "canManagePolicies": { "type": "boolean" },
+        "canManagePermissions": { "type": "boolean" },
+        "canViewAllReports": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "email",
+        "displayName",
+        "role",
+        "status",
+        "canSubmitLeave",
+        "canApproveHead",
+        "canApproveFinal",
+        "canManageStaff",
+        "canManagePolicies",
+        "canManagePermissions",
+        "canViewAllReports",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmploymentType": {
+      "title": "EmploymentType",
+      "description": "Classification of hospital staff employment category",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 20, "pattern": "^[A-Z0-9_\\-]+$" },
+        "nameTh": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "nameEn": { "type": "string", "maxLength": 160 },
+        "regulationSummary": { "type": "string", "maxLength": 600 },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "integer" }
+      },
+      "required": ["id", "code", "nameTh", "nameEn", "regulationSummary", "isActive", "sortOrder"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Sub-unit under Infrastructure & Medical Engineering Division",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "nameTh": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 500 },
+        "minStaffRequired": { "type": "integer" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "code", "nameTh", "description", "minStaffRequired", "isActive"]
+    },
+    "Position": {
+      "title": "Position",
+      "description": "Staff job title classification",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "titleTh": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "levelName": { "type": "string", "maxLength": 80 },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "titleTh", "levelName", "isActive"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Hospital staff directory entry without personal contact PII",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "employeeCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "prefix": { "type": "string", "maxLength": 40 },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lastName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "employmentTypeId": { "type": "integer" },
+        "departmentId": { "type": "integer" },
+        "positionId": { "type": "integer" },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "contractEndDate": { "type": "string", "maxLength": 10 },
+        "employmentStatus": { "type": "string", "enum": ["active", "resigned", "expired"] },
+        "photoUrl": { "type": "string", "maxLength": 150000 }
+      },
+      "required": [
+        "id",
+        "employeeCode",
+        "prefix",
+        "firstName",
+        "lastName",
+        "employmentTypeId",
+        "departmentId",
+        "positionId",
+        "startDate",
+        "employmentStatus",
+        "photoUrl"
+      ]
+    },
+    "EmployeeContact": {
+      "title": "EmployeeContact",
+      "description": "Isolated PII contact details (email and phone) for an employee",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "integer" },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["employeeId", "email", "phone"]
+    },
+    "LeaveType": {
+      "title": "LeaveType",
+      "description": "Configurable leave type definition",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "nameTh": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "colorHex": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "countWeekends": { "type": "boolean" },
+        "deductsBalance": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "integer" }
+      },
+      "required": ["id", "code", "nameTh", "colorHex", "countWeekends", "deductsBalance", "isActive", "sortOrder"]
+    },
+    "LeavePolicy": {
+      "title": "LeavePolicy",
+      "description": "Leave entitlement rule mapped by employment type and leave type",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "employmentTypeId": { "type": "integer" },
+        "leaveTypeId": { "type": "integer" },
+        "annualQuota": { "type": "number" },
+        "paidLeaveQuota": { "type": "number" },
+        "carryForwardLimit": { "type": "number" },
+        "minServiceMonths": { "type": "integer" },
+        "paidStatus": { "type": "string", "enum": ["paid", "unpaid", "conditional"] },
+        "requireDocument": { "type": "boolean" },
+        "documentRuleNote": { "type": "string", "maxLength": 400 },
+        "effectiveFrom": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "effectiveTo": { "type": "string", "maxLength": 10 },
+        "policyReference": { "type": "string", "maxLength": 300 },
+        "isActive": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": [
+        "id",
+        "employmentTypeId",
+        "leaveTypeId",
+        "annualQuota",
+        "paidLeaveQuota",
+        "carryForwardLimit",
+        "minServiceMonths",
+        "paidStatus",
+        "requireDocument",
+        "documentRuleNote",
+        "effectiveFrom",
+        "policyReference",
+        "isActive",
+        "updatedBy"
+      ]
+    },
+    "LeaveBalance": {
+      "title": "LeaveBalance",
+      "description": "Annual leave balance ledger per employee and leave type",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "employeeId": { "type": "integer" },
+        "leaveTypeId": { "type": "integer" },
+        "fiscalYear": { "type": "integer" },
+        "entitledDays": { "type": "number" },
+        "carriedDays": { "type": "number" },
+        "usedDays": { "type": "number" },
+        "pendingDays": { "type": "number" },
+        "adjustedDays": { "type": "number" },
+        "adjustmentReason": { "type": "string", "maxLength": 300 }
+      },
+      "required": [
+        "id",
+        "employeeId",
+        "leaveTypeId",
+        "fiscalYear",
+        "entitledDays",
+        "carriedDays",
+        "usedDays",
+        "pendingDays",
+        "adjustedDays",
+        "adjustmentReason"
+      ]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Leave application with 2-tier approval status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "requestNo": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "employeeId": { "type": "integer" },
+        "departmentId": { "type": "integer" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leaveTypeId": { "type": "integer" },
+        "policyId": { "type": "integer" },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "endDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "startPeriod": { "type": "string", "enum": ["full", "morning", "afternoon"] },
+        "endPeriod": { "type": "string", "enum": ["full", "morning", "afternoon"] },
+        "totalDays": { "type": "number" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "contactInfo": { "type": "string", "maxLength": 200 },
+        "replacementEmployeeId": { "type": "integer" },
+        "attachmentPath": { "type": "string", "maxLength": 200 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "draft",
+            "pending_head",
+            "head_approved",
+            "pending_approver",
+            "approved",
+            "rejected",
+            "cancelled",
+            "revision_requested"
+          ]
+        },
+        "submittedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "requestNo",
+        "employeeId",
+        "departmentId",
+        "ownerUid",
+        "leaveTypeId",
+        "startDate",
+        "endDate",
+        "startPeriod",
+        "endPeriod",
+        "totalDays",
+        "reason",
+        "contactInfo",
+        "attachmentPath",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaveApproval": {
+      "title": "LeaveApproval",
+      "description": "Approval workflow step history for a leave request",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "leaveRequestId": { "type": "integer" },
+        "employeeId": { "type": "integer" },
+        "departmentId": { "type": "integer" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "stepLevel": { "type": "integer" },
+        "approverUid": { "type": "string", "maxLength": 128 },
+        "approverName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "approverPosition": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "enum": ["submitted", "approved", "rejected", "revision_requested", "cancelled"] },
+        "comment": { "type": "string", "maxLength": 600 },
+        "manpowerRemaining": { "type": "integer" },
+        "manpowerMinRequired": { "type": "integer" },
+        "actedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "leaveRequestId",
+        "employeeId",
+        "departmentId",
+        "ownerUid",
+        "stepLevel",
+        "approverUid",
+        "approverName",
+        "approverPosition",
+        "action",
+        "comment",
+        "manpowerRemaining",
+        "manpowerMinRequired",
+        "actedAt"
+      ]
+    },
+    "LeaveAttachment": {
+      "title": "LeaveAttachment",
+      "description": "Supporting document attached to a leave request",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "leaveRequestId": { "type": "integer" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fileSize": { "type": "integer" },
+        "fileData": { "type": "string", "minLength": 1, "maxLength": 700000 },
+        "uploadedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "leaveRequestId", "ownerUid", "fileName", "mimeType", "fileSize", "fileData", "uploadedAt"]
+    },
+    "WorkCalendarHoliday": {
+      "title": "WorkCalendarHoliday",
+      "description": "Official holiday date excluded from working-day leave counts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "holidayDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "nameTh": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "holidayType": { "type": "string", "enum": ["public", "special", "hospital"] },
+        "fiscalYear": { "type": "integer" }
+      },
+      "required": ["id", "holidayDate", "nameTh", "holidayType", "fiscalYear"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Role-targeted or employee-targeted leave workflow notification",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "targetRole": { "type": "string", "enum": ["staff", "head", "approver", "admin"] },
+        "targetEmployeeId": { "type": "integer" },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "isRead": { "type": "boolean" },
+        "relatedRequestId": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetRole", "title", "message", "isRead", "createdAt"]
+    },
+    "SystemSetting": {
+      "title": "SystemSetting",
+      "description": "System configuration key-value pair for approvers and fiscal year",
+      "type": "object",
+      "properties": {
+        "settingKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "settingValue": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settingKey", "settingValue", "updatedAt"]
+    },
+    "AuditLogItem": {
+      "title": "AuditLogItem",
+      "description": "Immutable system audit log entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorEmail", "action", "entityType", "entityId", "details", "createdAt"]
+    },
+    "AppMeta": {
+      "title": "AppMeta",
+      "description": "One-time initialization sentinel document",
+      "type": "object",
+      "properties": {
+        "seeded": { "type": "boolean" },
+        "version": { "type": "string", "maxLength": 32 },
+        "seededByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seededAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["seeded", "version", "seededByUid", "seededAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Administrator privilege markers keyed by Firebase Auth UID"
+    },
+    "/userAccounts/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Registered user accounts, RBAC roles, and granular permissions keyed by UID"
+    },
+    "/employmentTypes/{typeId}": {
+      "schema": { "$ref": "#/entities/EmploymentType" },
+      "description": "6 official hospital employment categories"
+    },
+    "/departments/{deptId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "7 sub-units with minimum manpower thresholds"
+    },
+    "/positions/{posId}": {
+      "schema": { "$ref": "#/entities/Position" },
+      "description": "Job title catalog"
+    },
+    "/employees/{empId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "40 hospital engineering staff directory records (non-PII)"
+    },
+    "/employeeContacts/{empId}": {
+      "schema": { "$ref": "#/entities/EmployeeContact" },
+      "description": "Isolated PII contact details (email, phone) per employee"
+    },
+    "/leaveTypes/{leaveTypeId}": {
+      "schema": { "$ref": "#/entities/LeaveType" },
+      "description": "Leave types with calendar and quota deduction flags"
+    },
+    "/leavePolicies/{policyId}": {
+      "schema": { "$ref": "#/entities/LeavePolicy" },
+      "description": "Leave quota rules per employment type and leave type"
+    },
+    "/leaveBalances/{balanceId}": {
+      "schema": { "$ref": "#/entities/LeaveBalance" },
+      "description": "Fiscal year leave balances per employee"
+    },
+    "/leaveRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Submitted and draft leave requests with 2-tier workflow status"
+    },
+    "/leaveApprovals/{approvalId}": {
+      "schema": { "$ref": "#/entities/LeaveApproval" },
+      "description": "Audit trail of approval actions on leave requests"
+    },
+    "/leaveAttachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/LeaveAttachment" },
+      "description": "Supporting documents uploaded for leave requests"
+    },
+    "/workCalendar/{holidayId}": {
+      "schema": { "$ref": "#/entities/WorkCalendarHoliday" },
+      "description": "Official Thai public holidays for fiscal year 2570"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Workflow notifications for staff, heads, and approvers"
+    },
+    "/systemSettings/{settingKey}": {
+      "schema": { "$ref": "#/entities/SystemSetting" },
+      "description": "Approver names, titles, and fiscal year configuration"
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogItem" },
+      "description": "Append-only system activity audit logs"
+    },
+    "/appMeta/{docId}": {
+      "schema": { "$ref": "#/entities/AppMeta" },
+      "description": "Seed sentinel tracking initial data setup"
+    }
+  }
+}

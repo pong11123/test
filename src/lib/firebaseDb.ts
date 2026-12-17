@@ -1,0 +1,1597 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type QueryConstraint,
+} from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
+import {
+  calculateLeaveDays,
+  getThaiFiscalYear,
+  type DayPeriod,
+  type LeaveStatus,
+  type UserRole,
+} from '../shared/leaveCalculations.ts';
+import type {
+  AppUser,
+  AuditLogItem,
+  BootstrapData,
+  Department,
+  Employee,
+  EmploymentType,
+  LeaveApproval,
+  LeaveAttachmentMeta,
+  LeaveBalance,
+  LeavePolicy,
+  LeaveRequest,
+  LeaveType,
+  ManpowerCheckResult,
+  NotificationItem,
+  Position,
+  UserPermissions,
+  WorkCalendarHoliday,
+} from '../types/leave.ts';
+import {
+  SEED_DEPARTMENTS,
+  SEED_EMPLOYMENT_TYPES,
+  SEED_HOLIDAYS,
+  SEED_LEAVE_TYPES,
+  SEED_POLICY_TEMPLATES,
+  SEED_POSITIONS,
+  SEED_SAMPLE_REQUESTS,
+  SEED_STAFF_ROSTER,
+} from './firebaseSeedData.ts';
+
+export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, UserPermissions> = {
+  staff: {
+    canSubmitLeave: true,
+    canApproveHead: false,
+    canApproveFinal: false,
+    canManageStaff: false,
+    canManagePolicies: false,
+    canManagePermissions: false,
+    canViewAllReports: false,
+  },
+  head: {
+    canSubmitLeave: true,
+    canApproveHead: true,
+    canApproveFinal: false,
+    canManageStaff: false,
+    canManagePolicies: false,
+    canManagePermissions: false,
+    canViewAllReports: true,
+  },
+  approver: {
+    canSubmitLeave: true,
+    canApproveHead: false,
+    canApproveFinal: true,
+    canManageStaff: false,
+    canManagePolicies: false,
+    canManagePermissions: false,
+    canViewAllReports: true,
+  },
+  admin: {
+    canSubmitLeave: true,
+    canApproveHead: true,
+    canApproveFinal: true,
+    canManageStaff: true,
+    canManagePolicies: true,
+    canManagePermissions: true,
+    canViewAllReports: true,
+  },
+};
+
+function tsToIso(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function nextNumericId(): number {
+  return Math.floor(Date.now() % 1000000000) + Math.floor(Math.random() * 1000);
+}
+
+function isBootstrappedAdminUser(email: string | null | undefined, emailVerified: boolean): boolean {
+  return email === 'pong088078@gmail.com' && emailVerified === true;
+}
+
+async function listDocs<T>(colName: string, ...constraints: QueryConstraint[]): Promise<T[]> {
+  try {
+    const q = query(collection(db, colName), ...constraints);
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as T);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colName);
+  }
+}
+
+async function commitInBatches(ops: Array<(batch: ReturnType<typeof writeBatch>) => void>) {
+  const CHUNK_SIZE = 380;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    const slice = ops.slice(i, i + CHUNK_SIZE);
+    for (const apply of slice) apply(batch);
+    await batch.commit();
+  }
+}
+
+export async function ensureCurrentUserAccount(registrationMeta?: {
+  username?: string;
+  displayName?: string;
+  employeeId?: number | null;
+}): Promise<AppUser> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) {
+    throw new Error('กรุณาเข้าสู่ระบบก่อนดำเนินการ');
+  }
+
+  const isBootstrapAdmin = isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified);
+  if (isBootstrapAdmin) {
+    const adminRef = doc(db, 'admins', fbUser.uid);
+    try {
+      const adminSnap = await getDoc(adminRef);
+      if (!adminSnap.exists()) {
+        await setDoc(adminRef, {
+          uid: fbUser.uid,
+          email: fbUser.email || '',
+          grantedBy: 'bootstrap',
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `admins/${fbUser.uid}`);
+    }
+  }
+
+  const userRef = doc(db, 'userAccounts', fbUser.uid);
+  try {
+    const existingSnap = await getDoc(userRef);
+    if (existingSnap.exists()) {
+      const raw = existingSnap.data();
+      return {
+        id: 1,
+        uid: String(raw.uid),
+        username: String(raw.username),
+        email: String(raw.email),
+        displayName: String(raw.displayName),
+        role: raw.role as UserRole,
+        employeeId: typeof raw.employeeId === 'number' ? raw.employeeId : null,
+        departmentId: typeof raw.departmentId === 'number' ? raw.departmentId : null,
+        status: (raw.status as AppUser['status']) || 'active',
+        canSubmitLeave: Boolean(raw.canSubmitLeave),
+        canApproveHead: Boolean(raw.canApproveHead),
+        canApproveFinal: Boolean(raw.canApproveFinal),
+        canManageStaff: Boolean(raw.canManageStaff),
+        canManagePolicies: Boolean(raw.canManagePolicies),
+        canManagePermissions: Boolean(raw.canManagePermissions),
+        canViewAllReports: Boolean(raw.canViewAllReports),
+        createdAt: tsToIso(raw.createdAt),
+        updatedAt: tsToIso(raw.updatedAt),
+      };
+    }
+
+    const email = fbUser.email || `${fbUser.uid.slice(0, 10)}@surinhosp.local`;
+    const username =
+      (registrationMeta?.username || email.split('@')[0] || fbUser.uid.slice(0, 10))
+        .trim()
+        .toLowerCase()
+        .slice(0, 64);
+    const displayName =
+      (registrationMeta?.displayName || fbUser.displayName || username).trim().slice(0, 160);
+    const role: UserRole = isBootstrapAdmin ? 'admin' : 'staff';
+    const perms = ROLE_DEFAULT_PERMISSIONS[role];
+
+    const newPayload = {
+      uid: fbUser.uid,
+      username,
+      email,
+      displayName,
+      role,
+      employeeId: null as number | null,
+      departmentId: null as number | null,
+      status: 'active' as const,
+      ...perms,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(userRef, newPayload);
+    return {
+      id: 1,
+      ...newPayload,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `userAccounts/${fbUser.uid}`);
+  }
+}
+
+export async function seedFirestoreInitialData(): Promise<boolean> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) throw new Error('กรุณาเข้าสู่ระบบก่อนดำเนินการ');
+
+  const metaRef = doc(db, 'appMeta', 'seed_v1');
+  try {
+    const metaSnap = await getDoc(metaRef);
+    if (metaSnap.exists()) return false;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'appMeta/seed_v1');
+  }
+
+  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+  for (const et of SEED_EMPLOYMENT_TYPES) {
+    ops.push((b) => b.set(doc(db, 'employmentTypes', String(et.id)), et));
+  }
+  const empTypeMap = new Map(SEED_EMPLOYMENT_TYPES.map((e) => [e.code, e.id]));
+
+  for (const dept of SEED_DEPARTMENTS) {
+    ops.push((b) => b.set(doc(db, 'departments', String(dept.id)), dept));
+  }
+  const deptMap = new Map(SEED_DEPARTMENTS.map((d) => [d.code, d.id]));
+
+  for (const pos of SEED_POSITIONS) {
+    ops.push((b) => b.set(doc(db, 'positions', String(pos.id)), pos));
+  }
+  const posMap = new Map(SEED_POSITIONS.map((p) => [p.titleTh, p.id]));
+
+  for (const lt of SEED_LEAVE_TYPES) {
+    ops.push((b) => b.set(doc(db, 'leaveTypes', String(lt.id)), lt));
+  }
+  const ltMap = new Map(SEED_LEAVE_TYPES.map((l) => [l.code, l.id]));
+
+  const policies: LeavePolicy[] = SEED_POLICY_TEMPLATES.map((p, idx) => ({
+    id: idx + 1,
+    employmentTypeId: empTypeMap.get(p.emp)!,
+    leaveTypeId: ltMap.get(p.lt)!,
+    annualQuota: p.annual,
+    paidLeaveQuota: p.paid,
+    carryForwardLimit: p.carry,
+    minServiceMonths: p.minM,
+    paidStatus: p.paidStatus,
+    requireDocument: p.doc,
+    documentRuleNote: p.docNote,
+    effectiveFrom: '2025-10-01',
+    effectiveTo: null,
+    policyReference: p.ref,
+    isActive: true,
+    updatedBy: 'ระบบตั้งต้น รพ.สุรินทร์',
+  }));
+  for (const pol of policies) {
+    ops.push((b) => b.set(doc(db, 'leavePolicies', String(pol.id)), pol));
+  }
+
+  const seededEmployees: Array<Employee> = SEED_STAFF_ROSTER.map((s, idx) => ({
+    id: idx + 1,
+    employeeCode: s.code,
+    prefix: s.prefix,
+    firstName: s.fn,
+    lastName: s.ln,
+    email: s.email,
+    phone: s.phone,
+    employmentTypeId: empTypeMap.get(s.et)!,
+    departmentId: deptMap.get(s.dept)!,
+    positionId: posMap.get(s.pos)!,
+    startDate: s.start,
+    contractEndDate: s.end,
+    employmentStatus: 'active',
+    photoUrl: '',
+  }));
+  const empCodeMap = new Map(seededEmployees.map((e) => [e.employeeCode, e]));
+
+  for (const emp of seededEmployees) {
+    const { email, phone, ...directoryFields } = emp;
+    ops.push((b) => b.set(doc(db, 'employees', String(emp.id)), directoryFields));
+    ops.push((b) =>
+      b.set(doc(db, 'employeeContacts', String(emp.id)), {
+        employeeId: emp.id,
+        email,
+        phone,
+      }),
+    );
+  }
+
+  for (const hol of SEED_HOLIDAYS) {
+    ops.push((b) => b.set(doc(db, 'workCalendar', String(hol.id)), hol));
+  }
+
+  const balances: LeaveBalance[] = [];
+  let balId = 1;
+  for (const emp of seededEmployees) {
+    const matching = policies.filter((p) => p.employmentTypeId === emp.employmentTypeId);
+    for (const pol of matching) {
+      const isVacation = pol.leaveTypeId === ltMap.get('VACATION');
+      balances.push({
+        id: balId++,
+        employeeId: emp.id,
+        leaveTypeId: pol.leaveTypeId,
+        fiscalYear: 2570,
+        entitledDays: pol.annualQuota,
+        carriedDays: isVacation ? Math.min(pol.carryForwardLimit, 4) : 0,
+        usedDays: 0,
+        pendingDays: 0,
+        adjustedDays: 0,
+        adjustmentReason: '',
+      });
+    }
+  }
+
+  const findPolicy = (empCode: string, ltCode: string) => {
+    const e = empCodeMap.get(empCode)!;
+    const ltId = ltMap.get(ltCode)!;
+    return policies.find((p) => p.employmentTypeId === e.employmentTypeId && p.leaveTypeId === ltId)?.id ?? null;
+  };
+
+  SEED_SAMPLE_REQUESTS.forEach((r, idx) => {
+    const emp = empCodeMap.get(r.empCode)!;
+    const ltId = ltMap.get(r.ltCode)!;
+    const bal = balances.find((b) => b.employeeId === emp.id && b.leaveTypeId === ltId);
+    if (bal) {
+      if (r.status === 'approved') bal.usedDays += r.totalDays;
+      else if (r.status === 'pending_head' || r.status === 'pending_approver') bal.pendingDays += r.totalDays;
+    }
+
+    const reqId = idx + 1;
+    ops.push((b) =>
+      b.set(doc(db, 'leaveRequests', String(reqId)), {
+        id: reqId,
+        requestNo: r.requestNo,
+        employeeId: emp.id,
+        departmentId: emp.departmentId,
+        ownerUid: fbUser.uid,
+        leaveTypeId: ltId,
+        policyId: findPolicy(r.empCode, r.ltCode),
+        startDate: r.startDate,
+        endDate: r.endDate,
+        startPeriod: r.startPeriod,
+        endPeriod: r.endPeriod,
+        totalDays: r.totalDays,
+        reason: r.reason,
+        contactInfo: r.contactInfo,
+        replacementEmployeeId: empCodeMap.get(r.repCode)!.id,
+        attachmentPath: '',
+        status: r.status,
+        submittedAt: '2026-12-14T09:00:00.000Z',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  for (const bal of balances) {
+    ops.push((b) => b.set(doc(db, 'leaveBalances', String(bal.id)), bal));
+  }
+
+  const sampleApprovals = [
+    { id: 1, reqIdx: 0, step: 1, name: 'นายอัธยา วงศาประเทศ', pos: 'หัวหน้ากลุ่มงานโครงสร้างพื้นฐานและวิศวกรรมการแพทย์', action: 'approved', comment: 'ตรวจสอบกำลังคนงานปรับอากาศแล้ว คงเหลือปฏิบัติงานผ่านเกณฑ์' },
+    { id: 2, reqIdx: 0, step: 2, name: 'ผู้อำนวยการโรงพยาบาลสุรินทร์', pos: 'ผู้มีอำนาจอนุมัติ', action: 'approved', comment: 'อนุมัติตามเสนอ' },
+    { id: 3, reqIdx: 3, step: 1, name: 'นายอัธยา วงศาประเทศ', pos: 'หัวหน้ากลุ่มงานโครงสร้างพื้นฐานและวิศวกรรมการแพทย์', action: 'approved', comment: 'เห็นควรอนุมัติ เป็นการอบรมพัฒนาทักษะเครื่องมือแพทย์ มีผู้ปฏิบัติงานแทนเรียบร้อย' },
+    { id: 4, reqIdx: 6, step: 1, name: 'นายอัธยา วงศาประเทศ', pos: 'หัวหน้ากลุ่มงานโครงสร้างพื้นฐานและวิศวกรรมการแพทย์', action: 'revision_requested', comment: 'กรุณาแนบไฟล์ใบรับรองแพทย์เพิ่มเติมเนื่องจากลาป่วยครบ 3 วันทำการ' },
+  ];
+  for (const ap of sampleApprovals) {
+    const reqSeed = SEED_SAMPLE_REQUESTS[ap.reqIdx];
+    const emp = empCodeMap.get(reqSeed.empCode)!;
+    ops.push((b) =>
+      b.set(doc(db, 'leaveApprovals', String(ap.id)), {
+        id: ap.id,
+        leaveRequestId: ap.reqIdx + 1,
+        employeeId: emp.id,
+        departmentId: emp.departmentId,
+        ownerUid: fbUser.uid,
+        stepLevel: ap.step,
+        approverUid: fbUser.uid,
+        approverName: ap.name,
+        approverPosition: ap.pos,
+        action: ap.action,
+        comment: ap.comment,
+        manpowerRemaining: 5,
+        manpowerMinRequired: 2,
+        actedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  ops.push((b) =>
+    b.set(doc(db, 'notifications', '1'), {
+      id: 1,
+      targetRole: 'head',
+      targetEmployeeId: null,
+      targetUid: null,
+      title: 'แจ้งเตือนคำขอลาซ้อน (งานก๊าซทางการแพทย์)',
+      message: 'นายภานุวัฒน์ วันสุข (รหัส 592) ยื่นลากิจ 16-18 ธ.ค. 2569 ซ้อนกับวันลาป่วยของนายพงษ์ทอง กริชกระโทก (รหัส 532)',
+      isRead: false,
+      relatedRequestId: 3,
+      createdAt: serverTimestamp(),
+    }),
+  );
+  ops.push((b) =>
+    b.set(doc(db, 'notifications', '2'), {
+      id: 2,
+      targetRole: 'approver',
+      targetEmployeeId: null,
+      targetUid: null,
+      title: 'คำขอลาผ่านการรับรองขั้นที่ 1 รอลงนามอนุมัติ',
+      message: 'นายกฤตนัย ขันทอง (รหัส 533 · ลาศึกษา/ฝึกอบรม 3 วัน) ผ่านการพิจารณาจากหัวหน้ากลุ่มงานแล้ว',
+      isRead: false,
+      relatedRequestId: 4,
+      createdAt: serverTimestamp(),
+    }),
+  );
+
+  const defaultSettings: Record<string, string> = {
+    head_name: 'นายอัธยา วงศาประเทศ',
+    head_position: 'หัวหน้ากลุ่มงานโครงสร้างพื้นฐานและวิศวกรรมการแพทย์',
+    approver_name: 'ผู้อำนวยการโรงพยาบาลสุรินทร์',
+    approver_position: 'ผู้อำนวยการโรงพยาบาลสุรินทร์ (ผู้มีอำนาจอนุมัติ)',
+    fiscal_year: '2570',
+  };
+  for (const [k, v] of Object.entries(defaultSettings)) {
+    ops.push((b) =>
+      b.set(doc(db, 'systemSettings', k), {
+        settingKey: k,
+        settingValue: v,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  ops.push((b) =>
+    b.set(doc(db, 'auditLogs', '1'), {
+      id: 1,
+      actorUid: fbUser.uid,
+      actorEmail: fbUser.email || 'admin@surinhosp.local',
+      action: 'INITIALIZE_FIREBASE_SYSTEM',
+      entityType: 'system',
+      entityId: '2570',
+      details: 'นำเข้ารายชื่อบุคลากรจริง 40 ราย กลุ่มงานย่อย 7 งาน และระเบียบการลาปีงบประมาณ 2570 เข้าสู่ Firebase',
+      createdAt: serverTimestamp(),
+    }),
+  );
+
+  ops.push((b) =>
+    b.set(metaRef, {
+      seeded: true,
+      version: '2570-v1',
+      seededByUid: fbUser.uid,
+      seededAt: serverTimestamp(),
+    }),
+  );
+
+  try {
+    await commitInBatches(ops);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'seedFirestoreInitialData');
+  }
+  return true;
+}
+
+export async function getFirebaseBootstrapData(): Promise<BootstrapData> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) throw new Error('กรุณาเข้าสู่ระบบก่อนดำเนินการ');
+
+  const currentUser = await ensureCurrentUserAccount();
+  if (currentUser.status === 'suspended') {
+    throw new Error('บัญชีผู้ใช้งานนี้ถูกระงับสิทธิ์ชั่วคราว กรุณาติดต่อผู้ดูแลระบบ');
+  }
+
+  const isBootstrapAdmin = isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified);
+  const isAdmin = isBootstrapAdmin || currentUser.role === 'admin';
+  const isReviewer = isAdmin || currentUser.role === 'head' || currentUser.role === 'approver' || currentUser.canApproveHead || currentUser.canApproveFinal;
+  const isStaffMgr = isAdmin || currentUser.canManageStaff;
+  const isPermMgr = isAdmin || currentUser.canManagePermissions;
+
+  let needsSeed = false;
+  try {
+    const metaSnap = await getDoc(doc(db, 'appMeta', 'seed_v1'));
+    if (!metaSnap.exists()) {
+      if (isAdmin) {
+        await seedFirestoreInitialData();
+      } else {
+        needsSeed = true;
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'appMeta/seed_v1');
+  }
+
+  const [
+    employmentTypes,
+    departments,
+    positions,
+    rawEmployees,
+    leaveTypes,
+    leavePolicies,
+    workCalendar,
+    settingsDocs,
+  ] = await Promise.all([
+    listDocs<EmploymentType>('employmentTypes', where('id', '>=', 0), limit(50)),
+    listDocs<Department>('departments', where('id', '>=', 0), limit(50)),
+    listDocs<Position>('positions', where('id', '>=', 0), limit(100)),
+    listDocs<Omit<Employee, 'email' | 'phone'>>('employees', where('id', '>=', 0), limit(300)),
+    listDocs<LeaveType>('leaveTypes', where('id', '>=', 0), limit(50)),
+    listDocs<LeavePolicy>('leavePolicies', where('id', '>=', 0), limit(200)),
+    listDocs<WorkCalendarHoliday>('workCalendar', where('id', '>=', 0), limit(200)),
+    listDocs<{ settingKey: string; settingValue: string }>('systemSettings', where('settingKey', '>=', ''), limit(50)),
+  ]);
+
+  let contacts: Array<{ employeeId: number; email: string; phone: string }> = [];
+  if (isReviewer || isStaffMgr) {
+    contacts = await listDocs('employeeContacts', limit(300));
+  } else if (currentUser.employeeId) {
+    contacts = await listDocs('employeeContacts', where('employeeId', '==', currentUser.employeeId), limit(5));
+  }
+  const contactMap = new Map(contacts.map((c) => [c.employeeId, c]));
+
+  const employees: Employee[] = rawEmployees
+    .map((e) => {
+      const c = contactMap.get(e.id);
+      return {
+        ...e,
+        email: c?.email ?? '',
+        phone: c?.phone ?? '',
+      };
+    })
+    .sort((a, b) => a.id - b.id);
+
+  let leaveBalances: LeaveBalance[] = [];
+  if (isReviewer || isStaffMgr) {
+    leaveBalances = await listDocs<LeaveBalance>('leaveBalances', limit(500));
+  } else if (currentUser.employeeId) {
+    leaveBalances = await listDocs<LeaveBalance>(
+      'leaveBalances',
+      where('employeeId', '==', currentUser.employeeId),
+      limit(50),
+    );
+  }
+
+  let leaveRequests: LeaveRequest[] = [];
+  if (isReviewer || isStaffMgr) {
+    const rawReqs = await listDocs<Record<string, unknown>>('leaveRequests', limit(400));
+    leaveRequests = rawReqs.map(normalizeLeaveRequest);
+  } else {
+    const queries: Array<Promise<Array<Record<string, unknown>>>> = [
+      listDocs<Record<string, unknown>>('leaveRequests', where('ownerUid', '==', fbUser.uid), limit(100)),
+    ];
+    if (currentUser.employeeId) {
+      queries.push(
+        listDocs<Record<string, unknown>>('leaveRequests', where('employeeId', '==', currentUser.employeeId), limit(100)),
+      );
+    }
+    if (currentUser.departmentId) {
+      queries.push(
+        listDocs<Record<string, unknown>>('leaveRequests', where('departmentId', '==', currentUser.departmentId), limit(100)),
+      );
+    }
+    const reqChunks = await Promise.all(queries);
+    const reqMap = new Map<number, LeaveRequest>();
+    for (const chunk of reqChunks) {
+      for (const raw of chunk) {
+        const norm = normalizeLeaveRequest(raw);
+        reqMap.set(norm.id, norm);
+      }
+    }
+    leaveRequests = Array.from(reqMap.values());
+  }
+  leaveRequests.sort((a, b) => b.id - a.id);
+
+  let leaveApprovals: LeaveApproval[] = [];
+  if (isReviewer || isStaffMgr) {
+    const rawAps = await listDocs<Record<string, unknown>>('leaveApprovals', limit(500));
+    leaveApprovals = rawAps.map(normalizeApproval);
+  } else {
+    const apQueries: Array<Promise<Array<Record<string, unknown>>>> = [
+      listDocs<Record<string, unknown>>('leaveApprovals', where('ownerUid', '==', fbUser.uid), limit(150)),
+    ];
+    if (currentUser.employeeId) {
+      apQueries.push(
+        listDocs<Record<string, unknown>>('leaveApprovals', where('employeeId', '==', currentUser.employeeId), limit(150)),
+      );
+    }
+    const apChunks = await Promise.all(apQueries);
+    const apMap = new Map<number, LeaveApproval>();
+    for (const chunk of apChunks) {
+      for (const raw of chunk) {
+        const norm = normalizeApproval(raw);
+        apMap.set(norm.id, norm);
+      }
+    }
+    leaveApprovals = Array.from(apMap.values());
+  }
+  leaveApprovals.sort((a, b) => a.actedAt.localeCompare(b.actedAt));
+
+  let leaveAttachments: LeaveAttachmentMeta[] = [];
+  const rawAtts =
+    isReviewer || isStaffMgr
+      ? await listDocs<Record<string, unknown>>('leaveAttachments', limit(200))
+      : await listDocs<Record<string, unknown>>('leaveAttachments', where('ownerUid', '==', fbUser.uid), limit(50));
+  leaveAttachments = rawAtts.map((a) => ({
+    id: Number(a.id),
+    leaveRequestId: Number(a.leaveRequestId),
+    ownerUid: String(a.ownerUid || ''),
+    fileName: String(a.fileName),
+    mimeType: String(a.mimeType),
+    fileSize: Number(a.fileSize),
+    uploadedAt: tsToIso(a.uploadedAt),
+  }));
+
+  let notifications: NotificationItem[] = [];
+  if (isAdmin) {
+    const rawNotifs = await listDocs<Record<string, unknown>>('notifications', limit(60));
+    notifications = rawNotifs.map(normalizeNotification);
+  } else {
+    const notifQueries: Array<Promise<Array<Record<string, unknown>>>> = [
+      listDocs<Record<string, unknown>>('notifications', where('targetRole', '==', currentUser.role), limit(30)),
+      listDocs<Record<string, unknown>>('notifications', where('targetUid', '==', fbUser.uid), limit(30)),
+    ];
+    if (currentUser.employeeId) {
+      notifQueries.push(
+        listDocs<Record<string, unknown>>('notifications', where('targetEmployeeId', '==', currentUser.employeeId), limit(30)),
+      );
+    }
+    const nChunks = await Promise.all(notifQueries);
+    const nMap = new Map<number, NotificationItem>();
+    for (const chunk of nChunks) {
+      for (const raw of chunk) {
+        const norm = normalizeNotification(raw);
+        nMap.set(norm.id, norm);
+      }
+    }
+    notifications = Array.from(nMap.values());
+  }
+  notifications.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const rawLogs = isAdmin
+    ? await listDocs<Record<string, unknown>>('auditLogs', limit(100))
+    : await listDocs<Record<string, unknown>>('auditLogs', where('actorUid', '==', fbUser.uid), limit(40));
+  const auditLogs: AuditLogItem[] = rawLogs
+    .map((l) => ({
+      id: Number(l.id),
+      actorUserId: null,
+      actorUid: String(l.actorUid || ''),
+      actorEmail: String(l.actorEmail || ''),
+      action: String(l.action || ''),
+      entityType: String(l.entityType || ''),
+      entityId: String(l.entityId || ''),
+      details: String(l.details || ''),
+      createdAt: tsToIso(l.createdAt),
+    }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  let allUserAccounts: AppUser[] = [currentUser];
+  if (isAdmin || isPermMgr) {
+    const rawUsers = await listDocs<Record<string, unknown>>('userAccounts', limit(200));
+    allUserAccounts = rawUsers.map((u, idx) => ({
+      id: idx + 1,
+      uid: String(u.uid),
+      username: String(u.username || ''),
+      email: String(u.email || ''),
+      displayName: String(u.displayName || ''),
+      role: (u.role as UserRole) || 'staff',
+      employeeId: typeof u.employeeId === 'number' ? u.employeeId : null,
+      departmentId: typeof u.departmentId === 'number' ? u.departmentId : null,
+      status: (u.status as AppUser['status']) || 'active',
+      canSubmitLeave: Boolean(u.canSubmitLeave),
+      canApproveHead: Boolean(u.canApproveHead),
+      canApproveFinal: Boolean(u.canApproveFinal),
+      canManageStaff: Boolean(u.canManageStaff),
+      canManagePolicies: Boolean(u.canManagePolicies),
+      canManagePermissions: Boolean(u.canManagePermissions),
+      canViewAllReports: Boolean(u.canViewAllReports),
+      createdAt: tsToIso(u.createdAt),
+      updatedAt: tsToIso(u.updatedAt),
+    }));
+  }
+
+  const systemSettings: Record<string, string> = {};
+  for (const s of settingsDocs) {
+    systemSettings[s.settingKey] = s.settingValue;
+  }
+
+  return {
+    currentUser,
+    allUserAccounts,
+    needsSeed,
+    employmentTypes: [...employmentTypes].sort((a, b) => a.sortOrder - b.sortOrder),
+    departments: [...departments].sort((a, b) => a.id - b.id),
+    positions: [...positions].sort((a, b) => a.id - b.id),
+    employees,
+    leaveTypes: [...leaveTypes].sort((a, b) => a.sortOrder - b.sortOrder),
+    leavePolicies: [...leavePolicies].sort((a, b) => a.id - b.id),
+    leaveBalances,
+    leaveRequests,
+    leaveApprovals,
+    leaveAttachments,
+    workCalendar: [...workCalendar].sort((a, b) => a.holidayDate.localeCompare(b.holidayDate)),
+    notifications,
+    systemSettings,
+    auditLogs,
+  };
+}
+
+function normalizeLeaveRequest(raw: Record<string, unknown>): LeaveRequest {
+  return {
+    id: Number(raw.id),
+    requestNo: String(raw.requestNo),
+    employeeId: Number(raw.employeeId),
+    departmentId: typeof raw.departmentId === 'number' ? raw.departmentId : undefined,
+    ownerUid: String(raw.ownerUid || ''),
+    leaveTypeId: Number(raw.leaveTypeId),
+    policyId: typeof raw.policyId === 'number' ? raw.policyId : null,
+    startDate: String(raw.startDate),
+    endDate: String(raw.endDate),
+    startPeriod: (raw.startPeriod as DayPeriod) || 'full',
+    endPeriod: (raw.endPeriod as DayPeriod) || 'full',
+    totalDays: Number(raw.totalDays),
+    reason: String(raw.reason),
+    contactInfo: String(raw.contactInfo || ''),
+    replacementEmployeeId: typeof raw.replacementEmployeeId === 'number' ? raw.replacementEmployeeId : null,
+    attachmentPath: String(raw.attachmentPath || ''),
+    status: (raw.status as LeaveStatus) || 'pending_head',
+    submittedAt: raw.submittedAt ? String(raw.submittedAt) : null,
+    createdAt: tsToIso(raw.createdAt),
+    updatedAt: tsToIso(raw.updatedAt),
+  };
+}
+
+function normalizeApproval(raw: Record<string, unknown>): LeaveApproval {
+  return {
+    id: Number(raw.id),
+    leaveRequestId: Number(raw.leaveRequestId),
+    employeeId: typeof raw.employeeId === 'number' ? raw.employeeId : undefined,
+    departmentId: typeof raw.departmentId === 'number' ? raw.departmentId : undefined,
+    ownerUid: String(raw.ownerUid || ''),
+    stepLevel: Number(raw.stepLevel),
+    approverUserId: null,
+    approverUid: String(raw.approverUid || ''),
+    approverName: String(raw.approverName),
+    approverPosition: String(raw.approverPosition || ''),
+    action: String(raw.action),
+    comment: String(raw.comment || ''),
+    manpowerRemaining: typeof raw.manpowerRemaining === 'number' ? raw.manpowerRemaining : undefined,
+    manpowerMinRequired: typeof raw.manpowerMinRequired === 'number' ? raw.manpowerMinRequired : undefined,
+    actedAt: tsToIso(raw.actedAt),
+  };
+}
+
+function normalizeNotification(raw: Record<string, unknown>): NotificationItem {
+  return {
+    id: Number(raw.id),
+    targetRole: String(raw.targetRole),
+    targetEmployeeId: typeof raw.targetEmployeeId === 'number' ? raw.targetEmployeeId : null,
+    targetUid: typeof raw.targetUid === 'string' ? raw.targetUid : null,
+    title: String(raw.title),
+    message: String(raw.message),
+    isRead: Boolean(raw.isRead),
+    relatedRequestId: typeof raw.relatedRequestId === 'number' ? raw.relatedRequestId : null,
+    createdAt: tsToIso(raw.createdAt),
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function computeFirebaseManpower(params: {
+  employeeId: number;
+  startDate: string;
+  endDate: string;
+  excludeRequestId?: number;
+}): Promise<ManpowerCheckResult> {
+  const empSnap = await getDoc(doc(db, 'employees', String(params.employeeId)));
+  if (!empSnap.exists()) throw new Error('ไม่พบข้อมูลบุคลากร');
+  const emp = empSnap.data() as Employee;
+
+  const deptSnap = await getDoc(doc(db, 'departments', String(emp.departmentId)));
+  const dept = deptSnap.exists() ? (deptSnap.data() as Department) : null;
+
+  const deptEmployees = (
+    await listDocs<Employee>('employees', where('id', '>=', 0), limit(300))
+  ).filter((e) => e.departmentId === emp.departmentId && e.employmentStatus === 'active');
+
+  const userSnap = auth.currentUser
+    ? await getDoc(doc(db, 'userAccounts', auth.currentUser.uid))
+    : null;
+  const acc = userSnap?.exists() ? userSnap.data() : null;
+  const isPriv =
+    acc?.role === 'admin' ||
+    acc?.role === 'head' ||
+    acc?.role === 'approver' ||
+    acc?.canApproveHead === true ||
+    acc?.canApproveFinal === true ||
+    acc?.canManageStaff === true ||
+    (auth.currentUser?.email === 'pong088078@gmail.com' && auth.currentUser?.emailVerified);
+
+  let deptReqsRaw: Array<Record<string, unknown>> = [];
+  if (isPriv || acc?.departmentId === emp.departmentId) {
+    deptReqsRaw = await listDocs<Record<string, unknown>>(
+      'leaveRequests',
+      where('departmentId', '==', emp.departmentId),
+      limit(300),
+    );
+  } else if (auth.currentUser) {
+    deptReqsRaw = await listDocs<Record<string, unknown>>(
+      'leaveRequests',
+      where('ownerUid', '==', auth.currentUser.uid),
+      limit(100),
+    );
+  }
+  const activeStatuses = ['pending_head', 'head_approved', 'pending_approver', 'approved'];
+  const overlapping = deptReqsRaw.map(normalizeLeaveRequest).filter((r) => {
+    if (params.excludeRequestId && r.id === params.excludeRequestId) return false;
+    if (!activeStatuses.includes(r.status)) return false;
+    return r.startDate <= params.endDate && r.endDate >= params.startDate;
+  });
+
+  const selfOverlap = overlapping.filter((r) => r.employeeId === params.employeeId);
+  const colleagueIds = new Set(overlapping.filter((r) => r.employeeId !== params.employeeId).map((r) => r.employeeId));
+  const overlappingColleagues = deptEmployees.filter((de) => colleagueIds.has(de.id));
+  const totalDeptStaff = deptEmployees.length;
+  const remainingStaff = Math.max(0, totalDeptStaff - 1 - overlappingColleagues.length);
+  const minRequired = dept?.minStaffRequired ?? 1;
+
+  return {
+    departmentName: dept?.nameTh ?? '-',
+    totalDeptStaff,
+    overlappingCount: overlappingColleagues.length,
+    remainingStaff,
+    minRequired,
+    isBelowMinimum: remainingStaff < minRequired,
+    hasSelfOverlap: selfOverlap.length > 0,
+    overlappingColleagues: overlappingColleagues.map((c) => ({
+      id: c.id,
+      fullName: `${c.prefix}${c.firstName} ${c.lastName}`,
+      employeeCode: c.employeeCode,
+    })),
+  };
+}
+
+async function appendAuditLog(action: string, entityType: string, entityId: string, details: string) {
+  const fbUser = auth.currentUser;
+  if (!fbUser) return;
+  const id = nextNumericId();
+  try {
+    await setDoc(doc(db, 'auditLogs', String(id)), {
+      id,
+      actorUid: fbUser.uid,
+      actorEmail: fbUser.email || 'user@surinhosp.local',
+      action: action.slice(0, 80),
+      entityType: entityType.slice(0, 64),
+      entityId: String(entityId).slice(0, 128),
+      details: details.slice(0, 600),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `auditLogs/${id}`);
+  }
+}
+
+export async function updateUserPermissions(params: {
+  targetUid: string;
+  role: UserRole;
+  status: 'active' | 'pending' | 'suspended';
+  employeeId: number | null;
+  departmentId: number | null;
+  displayName: string;
+  permissions: UserPermissions;
+}) {
+  const fbUser = auth.currentUser;
+  if (!fbUser) throw new Error('กรุณาเข้าสู่ระบบก่อนดำเนินการ');
+
+  try {
+    const batch = writeBatch(db);
+    const userRef = doc(db, 'userAccounts', params.targetUid);
+    batch.update(userRef, {
+      displayName: params.displayName.trim().slice(0, 160),
+      role: params.role,
+      status: params.status,
+      employeeId: params.employeeId,
+      departmentId: params.departmentId,
+      ...params.permissions,
+      updatedAt: serverTimestamp(),
+    });
+
+    const adminRef = doc(db, 'admins', params.targetUid);
+    const adminSnap = await getDoc(adminRef);
+    if (params.role === 'admin' && params.status === 'active') {
+      if (!adminSnap.exists()) {
+        const targetSnap = await getDoc(userRef);
+        const targetEmail = targetSnap.exists() ? String(targetSnap.data().email || '') : '';
+        batch.set(adminRef, {
+          uid: params.targetUid,
+          email: targetEmail,
+          grantedBy: fbUser.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } else if (adminSnap.exists() && params.targetUid !== fbUser.uid) {
+      batch.delete(adminRef);
+    }
+
+    await batch.commit();
+    await appendAuditLog(
+      'UPDATE_USER_PERMISSIONS',
+      'user_account',
+      params.targetUid,
+      `กำหนดสิทธิ์ผู้ใช้ ${params.displayName} เป็น ${params.role} (${params.status})`,
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `userAccounts/${params.targetUid}`);
+  }
+}
+
+export async function handleFirebaseApi(input: string, init: RequestInit = {}): Promise<Response> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) {
+    return jsonResponse({ error: 'กรุณาเข้าสู่ระบบก่อนดำเนินการ' }, 401);
+  }
+
+  const method = (init.method || 'GET').toUpperCase();
+  const urlPath = input.split('?')[0];
+  const body =
+    typeof init.body === 'string' && init.body.trim().length > 0
+      ? (JSON.parse(init.body) as Record<string, unknown>)
+      : {};
+
+  try {
+    if (method === 'GET' && urlPath === '/api/bootstrap') {
+      const data = await getFirebaseBootstrapData();
+      return jsonResponse(data);
+    }
+
+    if (method === 'POST' && urlPath === '/api/seed') {
+      await seedFirestoreInitialData();
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && urlPath === '/api/session/profile') {
+      const role = body.role as UserRole;
+      const employeeId = (body.employeeId as number | null | undefined) ?? null;
+      const perms = ROLE_DEFAULT_PERMISSIONS[role];
+      let departmentId: number | null = null;
+      if (employeeId) {
+        const empSnap = await getDoc(doc(db, 'employees', String(employeeId)));
+        if (empSnap.exists()) departmentId = Number(empSnap.data().departmentId);
+      }
+      await updateDoc(doc(db, 'userAccounts', fbUser.uid), {
+        role,
+        employeeId,
+        departmentId,
+        ...perms,
+        updatedAt: serverTimestamp(),
+      });
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && urlPath === '/api/leaves/check-manpower') {
+      const res = await computeFirebaseManpower({
+        employeeId: Number(body.employeeId),
+        startDate: String(body.startDate),
+        endDate: String(body.endDate),
+        excludeRequestId: body.excludeRequestId ? Number(body.excludeRequestId) : undefined,
+      });
+      return jsonResponse(res);
+    }
+
+    if (method === 'POST' && urlPath === '/api/leaves') {
+      const empId = Number(body.employeeId);
+      const ltId = Number(body.leaveTypeId);
+      const empSnap = await getDoc(doc(db, 'employees', String(empId)));
+      const ltSnap = await getDoc(doc(db, 'leaveTypes', String(ltId)));
+      if (!empSnap.exists() || !ltSnap.exists()) {
+        return jsonResponse({ error: 'ไม่พบข้อมูลบุคลากรหรือประเภทการลา' }, 400);
+      }
+      const emp = empSnap.data() as Employee;
+      const lt = ltSnap.data() as LeaveType;
+
+      const startDate = String(body.startDate);
+      const endDate = String(body.endDate);
+      const startPeriod = (body.startPeriod as DayPeriod) || 'full';
+      const endPeriod = (body.endPeriod as DayPeriod) || 'full';
+      const status = body.status === 'draft' ? 'draft' : 'pending_head';
+
+      const holidays = await listDocs<WorkCalendarHoliday>('workCalendar', where('id', '>=', 0), limit(200));
+      const calc = calculateLeaveDays({
+        startDate,
+        endDate,
+        startPeriod,
+        endPeriod,
+        countWeekends: lt.countWeekends,
+        holidayDates: new Set(holidays.map((h) => h.holidayDate)),
+      });
+      if (calc.totalDays <= 0) {
+        return jsonResponse({ error: 'ช่วงวันที่ที่เลือกไม่มีวันทำการที่นับเป็นวันลาได้ กรุณาตรวจสอบปฏิทินวันหยุด' }, 400);
+      }
+
+      const manpower = await computeFirebaseManpower({ employeeId: empId, startDate, endDate });
+      if (manpower.hasSelfOverlap && status === 'pending_head') {
+        return jsonResponse({ error: 'พบคำขอลาซ้ำซ้อนในช่วงวันที่เดียวกัน กรุณาตรวจสอบรายการใบลาเดิม' }, 400);
+      }
+
+      const policies = (
+        await listDocs<LeavePolicy>('leavePolicies', where('id', '>=', 0), limit(200))
+      ).filter((p) => p.employmentTypeId === emp.employmentTypeId && p.leaveTypeId === ltId && p.isActive);
+      const activePolicy =
+        policies.find((p) => p.effectiveFrom <= startDate && (!p.effectiveTo || p.effectiveTo >= startDate)) ??
+        policies[0] ??
+        null;
+
+      const fiscalYear = getThaiFiscalYear(startDate);
+      const balDocs = await getDocs(
+        query(collection(db, 'leaveBalances'), where('employeeId', '==', empId), limit(50)),
+      );
+      const balDoc = balDocs.docs.find((d) => {
+        const b = d.data() as LeaveBalance;
+        return b.leaveTypeId === ltId && b.fiscalYear === fiscalYear;
+      });
+      const balance = balDoc ? (balDoc.data() as LeaveBalance) : null;
+
+      if (status === 'pending_head' && lt.deductsBalance && (activePolicy?.annualQuota ?? 0) > 0 && balance) {
+        const available =
+          balance.entitledDays + balance.carriedDays + balance.adjustedDays - balance.usedDays - balance.pendingDays;
+        if (calc.totalDays > available) {
+          return jsonResponse(
+            { error: `สิทธิวันลาคงเหลือไม่เพียงพอ (คงเหลือ ${available} วัน, ขอลา ${calc.totalDays} วัน)` },
+            400,
+          );
+        }
+      }
+
+      const reqId = nextNumericId();
+      const requestNo = `SRH-LV-${fiscalYear}-${String(Date.now()).slice(-5)}`;
+      const att = body.attachment as { fileName: string; mimeType: string; fileSize: number; fileData: string } | null | undefined;
+      const submittedAt = status === 'pending_head' ? new Date().toISOString() : null;
+
+      await setDoc(doc(db, 'leaveRequests', String(reqId)), {
+        id: reqId,
+        requestNo,
+        employeeId: empId,
+        departmentId: emp.departmentId,
+        ownerUid: fbUser.uid,
+        leaveTypeId: ltId,
+        policyId: activePolicy?.id ?? null,
+        startDate,
+        endDate,
+        startPeriod,
+        endPeriod,
+        totalDays: calc.totalDays,
+        reason: String(body.reason || '').slice(0, 1000),
+        contactInfo: String(body.contactInfo || '').slice(0, 200),
+        replacementEmployeeId: body.replacementEmployeeId ? Number(body.replacementEmployeeId) : null,
+        attachmentPath: att?.fileName ? String(att.fileName).slice(0, 200) : '',
+        status,
+        submittedAt,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (att?.fileData) {
+        const attId = nextNumericId();
+        await setDoc(doc(db, 'leaveAttachments', String(attId)), {
+          id: attId,
+          leaveRequestId: reqId,
+          ownerUid: fbUser.uid,
+          fileName: String(att.fileName).slice(0, 200),
+          mimeType: String(att.mimeType).slice(0, 100),
+          fileSize: Number(att.fileSize) || 0,
+          fileData: String(att.fileData).slice(0, 700000),
+          uploadedAt: serverTimestamp(),
+        });
+      }
+
+      if (status === 'pending_head') {
+        if (balDoc && balance) {
+          await updateDoc(balDoc.ref, { pendingDays: balance.pendingDays + calc.totalDays });
+        }
+        const apId = nextNumericId();
+        await setDoc(doc(db, 'leaveApprovals', String(apId)), {
+          id: apId,
+          leaveRequestId: reqId,
+          employeeId: empId,
+          departmentId: emp.departmentId,
+          ownerUid: fbUser.uid,
+          stepLevel: 0,
+          approverUid: fbUser.uid,
+          approverName: `${emp.prefix}${emp.firstName} ${emp.lastName}`,
+          approverPosition: 'ผู้ยื่นใบลา',
+          action: 'submitted',
+          comment: 'ยื่นคำขอลาเข้าสู่ระบบ',
+          manpowerRemaining: manpower.remainingStaff,
+          manpowerMinRequired: manpower.minRequired,
+          actedAt: serverTimestamp(),
+        });
+
+        const notifId = nextNumericId();
+        await setDoc(doc(db, 'notifications', String(notifId)), {
+          id: notifId,
+          targetRole: 'head',
+          targetEmployeeId: null,
+          targetUid: null,
+          title: `คำขอลาใหม่: ${emp.prefix}${emp.firstName} ${emp.lastName}`.slice(0, 200),
+          message: `${lt.nameTh} ${calc.totalDays} วัน (${manpower.departmentName})`.slice(0, 600),
+          isRead: false,
+          relatedRequestId: reqId,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      await appendAuditLog(
+        status === 'draft' ? 'CREATE_LEAVE_DRAFT' : 'SUBMIT_LEAVE_REQUEST',
+        'leave_request',
+        requestNo,
+        `${emp.prefix}${emp.firstName} ${emp.lastName} ${lt.nameTh} ${calc.totalDays} วัน`,
+      );
+      return jsonResponse({ leaveRequest: { id: reqId, requestNo } });
+    }
+
+    const actionMatch = urlPath.match(/^\/api\/leaves\/(\d+)\/action$/);
+    if (method === 'POST' && actionMatch) {
+      const reqId = Number(actionMatch[1]);
+      const reqRef = doc(db, 'leaveRequests', String(reqId));
+      const reqSnap = await getDoc(reqRef);
+      if (!reqSnap.exists()) return jsonResponse({ error: 'ไม่พบคำขอลา' }, 404);
+      const req = normalizeLeaveRequest(reqSnap.data());
+
+      const empSnap = await getDoc(doc(db, 'employees', String(req.employeeId)));
+      const emp = empSnap.exists() ? (empSnap.data() as Employee) : null;
+      const ltSnap = await getDoc(doc(db, 'leaveTypes', String(req.leaveTypeId)));
+      const lt = ltSnap.exists() ? (ltSnap.data() as LeaveType) : null;
+      const settingsDocs = await listDocs<{ settingKey: string; settingValue: string }>(
+        'systemSettings',
+        where('settingKey', '>=', ''),
+        limit(20),
+      );
+      const settings: Record<string, string> = {};
+      for (const s of settingsDocs) settings[s.settingKey] = s.settingValue;
+
+      const fiscalYear = getThaiFiscalYear(req.startDate);
+      const balDocs = await getDocs(
+        query(collection(db, 'leaveBalances'), where('employeeId', '==', req.employeeId), limit(50)),
+      );
+      const balDoc = balDocs.docs.find((d) => {
+        const b = d.data() as LeaveBalance;
+        return b.leaveTypeId === req.leaveTypeId && b.fiscalYear === fiscalYear;
+      });
+      const balance = balDoc ? (balDoc.data() as LeaveBalance) : null;
+
+      const action = String(body.action);
+      const comment = String(body.comment || '').slice(0, 600);
+      const updatedFields = (body.updatedFields || {}) as Record<string, unknown>;
+      const manpower = await computeFirebaseManpower({
+        employeeId: req.employeeId,
+        startDate: String(updatedFields.startDate ?? req.startDate),
+        endDate: String(updatedFields.endDate ?? req.endDate),
+        excludeRequestId: req.id,
+      });
+
+      let nextStatus: LeaveStatus = req.status;
+      let stepLevel = 1;
+      let approverName = settings['head_name'] || 'หัวหน้ากลุ่มงาน';
+      let approverPosition = settings['head_position'] || 'หัวหน้ากลุ่มงาน';
+      let approvalAction = 'approved';
+
+      if (action === 'head_approve') {
+        nextStatus = 'pending_approver';
+      } else if (action === 'head_reject') {
+        nextStatus = 'rejected';
+        approvalAction = 'rejected';
+        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+      } else if (action === 'head_revision') {
+        nextStatus = 'revision_requested';
+        approvalAction = 'revision_requested';
+        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+      } else if (action === 'final_approve') {
+        nextStatus = 'approved';
+        stepLevel = 2;
+        approverName = settings['approver_name'] || 'ผู้อำนวยการโรงพยาบาลสุรินทร์';
+        approverPosition = settings['approver_position'] || 'ผู้มีอำนาจอนุมัติ';
+        if (balDoc && balance) {
+          await updateDoc(balDoc.ref, {
+            pendingDays: Math.max(0, balance.pendingDays - req.totalDays),
+            usedDays: balance.usedDays + req.totalDays,
+          });
+        }
+      } else if (action === 'final_reject') {
+        nextStatus = 'rejected';
+        stepLevel = 2;
+        approverName = settings['approver_name'] || 'ผู้อำนวยการโรงพยาบาลสุรินทร์';
+        approverPosition = settings['approver_position'] || 'ผู้มีอำนาจอนุมัติ';
+        approvalAction = 'rejected';
+        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+      } else if (action === 'final_revision') {
+        nextStatus = 'revision_requested';
+        stepLevel = 2;
+        approverName = settings['approver_name'] || 'ผู้อำนวยการโรงพยาบาลสุรินทร์';
+        approverPosition = settings['approver_position'] || 'ผู้มีอำนาจอนุมัติ';
+        approvalAction = 'revision_requested';
+        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+      } else if (action === 'cancel') {
+        const prev = req.status;
+        nextStatus = 'cancelled';
+        stepLevel = 0;
+        approverName = emp ? `${emp.prefix}${emp.firstName} ${emp.lastName}` : 'ผู้ยื่นใบลา';
+        approverPosition = 'ผู้ยื่นใบลา / ผู้ดูแลระบบ';
+        approvalAction = 'cancelled';
+        if (balDoc && balance) {
+          if (prev === 'approved') await updateDoc(balDoc.ref, { usedDays: Math.max(0, balance.usedDays - req.totalDays) });
+          else if (prev === 'pending_head' || prev === 'pending_approver' || prev === 'head_approved') {
+            await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+          }
+        }
+      } else if (action === 'submit_draft' || action === 'resubmit') {
+        const startD = String(updatedFields.startDate ?? req.startDate);
+        const endD = String(updatedFields.endDate ?? req.endDate);
+        const startP = (updatedFields.startPeriod ?? req.startPeriod) as DayPeriod;
+        const endP = (updatedFields.endPeriod ?? req.endPeriod) as DayPeriod;
+        const holidays = await listDocs<WorkCalendarHoliday>('workCalendar', where('id', '>=', 0), limit(200));
+        const calc = calculateLeaveDays({
+          startDate: startD,
+          endDate: endD,
+          startPeriod: startP,
+          endPeriod: endP,
+          countWeekends: lt?.countWeekends ?? false,
+          holidayDates: new Set(holidays.map((h) => h.holidayDate)),
+        });
+        nextStatus = 'pending_head';
+        stepLevel = 0;
+        approverName = emp ? `${emp.prefix}${emp.firstName} ${emp.lastName}` : 'ผู้ยื่นใบลา';
+        approverPosition = 'ผู้ยื่นใบลา';
+        approvalAction = 'submitted';
+        await updateDoc(reqRef, {
+          startDate: startD,
+          endDate: endD,
+          startPeriod: startP,
+          endPeriod: endP,
+          totalDays: calc.totalDays,
+          reason: String(updatedFields.reason ?? req.reason).slice(0, 1000),
+          contactInfo: String(updatedFields.contactInfo ?? req.contactInfo).slice(0, 200),
+          replacementEmployeeId:
+            updatedFields.replacementEmployeeId !== undefined
+              ? (updatedFields.replacementEmployeeId as number | null)
+              : req.replacementEmployeeId,
+          status: nextStatus,
+          submittedAt: new Date().toISOString(),
+          updatedAt: serverTimestamp(),
+        });
+        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: balance.pendingDays + calc.totalDays });
+      }
+
+      if (action !== 'submit_draft' && action !== 'resubmit') {
+        await updateDoc(reqRef, { status: nextStatus, updatedAt: serverTimestamp() });
+      }
+
+      const apId = nextNumericId();
+      await setDoc(doc(db, 'leaveApprovals', String(apId)), {
+        id: apId,
+        leaveRequestId: req.id,
+        employeeId: req.employeeId,
+        departmentId: req.departmentId ?? emp?.departmentId ?? 1,
+        ownerUid: req.ownerUid || fbUser.uid,
+        stepLevel,
+        approverUid: fbUser.uid,
+        approverName: approverName.slice(0, 160),
+        approverPosition: approverPosition.slice(0, 160),
+        action: approvalAction,
+        comment,
+        manpowerRemaining: manpower.remainingStaff,
+        manpowerMinRequired: manpower.minRequired,
+        actedAt: serverTimestamp(),
+      });
+
+      const notifId = nextNumericId();
+      await setDoc(doc(db, 'notifications', String(notifId)), {
+        id: notifId,
+        targetRole: nextStatus === 'pending_approver' ? 'approver' : 'staff',
+        targetEmployeeId: req.employeeId,
+        targetUid: req.ownerUid || null,
+        title: `อัปเดตสถานะใบลา ${req.requestNo}`.slice(0, 200),
+        message: `${emp?.prefix ?? ''}${emp?.firstName ?? ''} ${emp?.lastName ?? ''} — สถานะ: ${nextStatus}`.slice(0, 600),
+        isRead: false,
+        relatedRequestId: req.id,
+        createdAt: serverTimestamp(),
+      });
+
+      await appendAuditLog(`LEAVE_${action.toUpperCase()}`, 'leave_request', req.requestNo, `${approverName} ดำเนินการ ${action}`);
+      return jsonResponse({ ok: true, status: nextStatus });
+    }
+
+    const attMatch = urlPath.match(/^\/api\/attachments\/(\d+)$/);
+    if (method === 'GET' && attMatch) {
+      const attSnap = await getDoc(doc(db, 'leaveAttachments', attMatch[1]));
+      if (!attSnap.exists()) return jsonResponse({ error: 'ไม่พบเอกสารแนบ' }, 404);
+      return jsonResponse({ attachment: attSnap.data() });
+    }
+
+    if (method === 'POST' && urlPath === '/api/employees') {
+      const id = nextNumericId();
+      const created = {
+        id,
+        employeeCode: String(body.employeeCode || '').slice(0, 32),
+        prefix: String(body.prefix || '').slice(0, 40),
+        firstName: String(body.firstName || '').slice(0, 120),
+        lastName: String(body.lastName || '').slice(0, 120),
+        employmentTypeId: Number(body.employmentTypeId),
+        departmentId: Number(body.departmentId),
+        positionId: Number(body.positionId),
+        startDate: String(body.startDate),
+        contractEndDate: body.contractEndDate ? String(body.contractEndDate) : null,
+        employmentStatus: String(body.employmentStatus || 'active'),
+        photoUrl: typeof body.photoUrl === 'string' ? body.photoUrl.slice(0, 150000) : '',
+      };
+      await setDoc(doc(db, 'employees', String(id)), created);
+      await setDoc(doc(db, 'employeeContacts', String(id)), {
+        employeeId: id,
+        email: String(body.email || '').slice(0, 160),
+        phone: String(body.phone || '').slice(0, 40),
+      });
+      const policies = (
+        await listDocs<LeavePolicy>('leavePolicies', where('id', '>=', 0), limit(200))
+      ).filter((p) => p.employmentTypeId === created.employmentTypeId && p.isActive);
+      for (const p of policies) {
+        const bId = nextNumericId();
+        await setDoc(doc(db, 'leaveBalances', String(bId)), {
+          id: bId,
+          employeeId: id,
+          leaveTypeId: p.leaveTypeId,
+          fiscalYear: 2570,
+          entitledDays: p.annualQuota,
+          carriedDays: 0,
+          usedDays: 0,
+          pendingDays: 0,
+          adjustedDays: 0,
+          adjustmentReason: '',
+        });
+      }
+      await appendAuditLog('CREATE_EMPLOYEE', 'employee', created.employeeCode, `เพิ่มบุคลากรใหม่: ${created.prefix}${created.firstName} ${created.lastName}`);
+      return jsonResponse({ employee: created });
+    }
+
+    const empPhotoMatch = urlPath.match(/^\/api\/employees\/(\d+)\/photo$/);
+    if (method === 'POST' && empPhotoMatch) {
+      const empId = Number(empPhotoMatch[1]);
+      await updateDoc(doc(db, 'employees', String(empId)), {
+        photoUrl: typeof body.photoUrl === 'string' ? body.photoUrl.slice(0, 150000) : '',
+      });
+      await appendAuditLog('UPDATE_EMPLOYEE_PHOTO', 'employee', String(empId), `อัปเดตรูปถ่ายเจ้าหน้าที่ ID ${empId}`);
+      return jsonResponse({ ok: true });
+    }
+
+    const empMatch = urlPath.match(/^\/api\/employees\/(\d+)$/);
+    if (method === 'PUT' && empMatch) {
+      const empId = Number(empMatch[1]);
+      const empRef = doc(db, 'employees', String(empId));
+      const snap = await getDoc(empRef);
+      if (!snap.exists()) return jsonResponse({ error: 'ไม่พบข้อมูลบุคลากร' }, 404);
+      const prev = snap.data() as Employee;
+      const updated = {
+        id: empId,
+        employeeCode: prev.employeeCode,
+        prefix: String(body.prefix ?? prev.prefix).slice(0, 40),
+        firstName: String(body.firstName ?? prev.firstName).slice(0, 120),
+        lastName: String(body.lastName ?? prev.lastName).slice(0, 120),
+        employmentTypeId: Number(body.employmentTypeId),
+        departmentId: Number(body.departmentId),
+        positionId: Number(body.positionId),
+        startDate: String(body.startDate),
+        contractEndDate: body.contractEndDate ? String(body.contractEndDate) : null,
+        employmentStatus: String(body.employmentStatus || 'active'),
+        photoUrl: typeof body.photoUrl === 'string' ? body.photoUrl.slice(0, 150000) : (prev.photoUrl || ''),
+      };
+      await setDoc(empRef, updated);
+      await setDoc(doc(db, 'employeeContacts', String(empId)), {
+        employeeId: empId,
+        email: String(body.email || '').slice(0, 160),
+        phone: String(body.phone || '').slice(0, 40),
+      });
+      await appendAuditLog('UPDATE_EMPLOYEE', 'employee', prev.employeeCode, `แก้ไขข้อมูลบุคลากร: ${updated.prefix}${updated.firstName} ${updated.lastName}`);
+      return jsonResponse({ employee: updated });
+    }
+
+    if (method === 'POST' && urlPath === '/api/leave-balances/adjust') {
+      const reason = String(body.reason || '').trim().slice(0, 300);
+      if (!reason) return jsonResponse({ error: 'กรุณาระบุเหตุผลการปรับยอดสิทธิวันลา' }, 400);
+      const empId = Number(body.employeeId);
+      const ltId = Number(body.leaveTypeId);
+      const fy = Number(body.fiscalYear);
+      const balDocs = await getDocs(
+        query(collection(db, 'leaveBalances'), where('employeeId', '==', empId), limit(50)),
+      );
+      const existingBalDoc = balDocs.docs.find((d) => {
+        const b = d.data() as LeaveBalance;
+        return b.leaveTypeId === ltId && b.fiscalYear === fy;
+      });
+      if (existingBalDoc) {
+        await updateDoc(existingBalDoc.ref, {
+          adjustedDays: Number(body.adjustedDays),
+          carriedDays: Number(body.carriedDays),
+          adjustmentReason: reason,
+        });
+      } else {
+        const bId = nextNumericId();
+        await setDoc(doc(db, 'leaveBalances', String(bId)), {
+          id: bId,
+          employeeId: empId,
+          leaveTypeId: ltId,
+          fiscalYear: fy,
+          entitledDays: 0,
+          carriedDays: Number(body.carriedDays),
+          usedDays: 0,
+          pendingDays: 0,
+          adjustedDays: Number(body.adjustedDays),
+          adjustmentReason: reason,
+        });
+      }
+      await appendAuditLog('ADJUST_LEAVE_BALANCE', 'leave_balance', `${empId}-${ltId}-${fy}`, `ปรับยอดวันลา เหตุผล: ${reason}`);
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && urlPath === '/api/departments') {
+      const id = nextNumericId();
+      const created = {
+        id,
+        code: String(body.code || `DEPT-${id}`).slice(0, 32),
+        nameTh: String(body.nameTh || '').slice(0, 160),
+        description: String(body.description || '').slice(0, 500),
+        minStaffRequired: Number(body.minStaffRequired) || 1,
+        isActive: true,
+      };
+      await setDoc(doc(db, 'departments', String(id)), created);
+      await appendAuditLog('CREATE_DEPARTMENT', 'department', created.code, `เพิ่มกลุ่มงานย่อย: ${created.nameTh}`);
+      return jsonResponse({ department: created });
+    }
+
+    const deptMatch = urlPath.match(/^\/api\/departments\/(\d+)$/);
+    if (method === 'PUT' && deptMatch) {
+      const deptId = Number(deptMatch[1]);
+      const deptRef = doc(db, 'departments', String(deptId));
+      const snap = await getDoc(deptRef);
+      if (!snap.exists()) return jsonResponse({ error: 'ไม่พบกลุ่มงาน' }, 404);
+      const prev = snap.data() as Department;
+      const updated = {
+        id: deptId,
+        code: prev.code,
+        nameTh: String(body.nameTh).slice(0, 160),
+        description: String(body.description || '').slice(0, 500),
+        minStaffRequired: Number(body.minStaffRequired) || 1,
+        isActive: body.isActive !== false,
+      };
+      await setDoc(deptRef, updated);
+      await appendAuditLog('UPDATE_DEPARTMENT', 'department', prev.code, `แก้ไขกลุ่มงานย่อย: ${updated.nameTh}`);
+      return jsonResponse({ department: updated });
+    }
+
+    if (method === 'POST' && urlPath === '/api/policies') {
+      const id = nextNumericId();
+      const created = {
+        id,
+        employmentTypeId: Number(body.employmentTypeId),
+        leaveTypeId: Number(body.leaveTypeId),
+        annualQuota: Number(body.annualQuota),
+        paidLeaveQuota: Number(body.paidLeaveQuota),
+        carryForwardLimit: Number(body.carryForwardLimit) || 0,
+        minServiceMonths: Number(body.minServiceMonths) || 0,
+        paidStatus: (body.paidStatus as LeavePolicy['paidStatus']) || 'paid',
+        requireDocument: Boolean(body.requireDocument),
+        documentRuleNote: String(body.documentRuleNote || 'ไม่บังคับ').slice(0, 400),
+        effectiveFrom: String(body.effectiveFrom),
+        effectiveTo: body.effectiveTo ? String(body.effectiveTo) : null,
+        policyReference: String(body.policyReference || '').slice(0, 300),
+        isActive: true,
+        updatedBy: (fbUser.email || 'admin').slice(0, 160),
+      };
+      await setDoc(doc(db, 'leavePolicies', String(id)), created);
+      await appendAuditLog('CREATE_LEAVE_POLICY', 'leave_policy', String(id), `สร้างนโยบายสิทธิการลาใหม่`);
+      return jsonResponse({ policy: created });
+    }
+
+    const polMatch = urlPath.match(/^\/api\/policies\/(\d+)$/);
+    if (method === 'PUT' && polMatch) {
+      const polId = Number(polMatch[1]);
+      const polRef = doc(db, 'leavePolicies', String(polId));
+      const snap = await getDoc(polRef);
+      if (!snap.exists()) return jsonResponse({ error: 'ไม่พบนโยบาย' }, 404);
+      const prev = snap.data() as LeavePolicy;
+      const updated = {
+        ...prev,
+        annualQuota: Number(body.annualQuota),
+        paidLeaveQuota: Number(body.paidLeaveQuota),
+        carryForwardLimit: Number(body.carryForwardLimit) || 0,
+        minServiceMonths: Number(body.minServiceMonths) || 0,
+        paidStatus: (body.paidStatus as LeavePolicy['paidStatus']) || 'paid',
+        requireDocument: Boolean(body.requireDocument),
+        documentRuleNote: String(body.documentRuleNote || 'ไม่บังคับ').slice(0, 400),
+        effectiveFrom: String(body.effectiveFrom),
+        effectiveTo: body.effectiveTo ? String(body.effectiveTo) : null,
+        policyReference: String(body.policyReference || '').slice(0, 300),
+        isActive: body.isActive !== false,
+        updatedBy: (fbUser.email || 'admin').slice(0, 160),
+      };
+      await setDoc(polRef, updated);
+      await appendAuditLog('UPDATE_LEAVE_POLICY', 'leave_policy', String(polId), `แก้ไขนโยบายสิทธิการลา ID ${polId}`);
+      return jsonResponse({ policy: updated });
+    }
+
+    if (method === 'POST' && urlPath === '/api/leave-types') {
+      const id = nextNumericId();
+      const created = {
+        id,
+        code: String(body.code).slice(0, 32),
+        nameTh: String(body.nameTh).slice(0, 120),
+        colorHex: String(body.colorHex || '#0D9488').slice(0, 16),
+        countWeekends: Boolean(body.countWeekends),
+        deductsBalance: Boolean(body.deductsBalance),
+        isActive: true,
+        sortOrder: Number(body.sortOrder) || 99,
+      };
+      await setDoc(doc(db, 'leaveTypes', String(id)), created);
+      await appendAuditLog('CREATE_LEAVE_TYPE', 'leave_type', created.code, `เพิ่มประเภทการลา: ${created.nameTh}`);
+      return jsonResponse({ leaveType: created });
+    }
+
+    if (method === 'POST' && urlPath === '/api/holidays') {
+      const id = nextNumericId();
+      const created = {
+        id,
+        holidayDate: String(body.holidayDate),
+        nameTh: String(body.nameTh).slice(0, 160),
+        holidayType: String(body.holidayType || 'public'),
+        fiscalYear: Number(body.fiscalYear) || 2570,
+      };
+      await setDoc(doc(db, 'workCalendar', String(id)), created);
+      await appendAuditLog('ADD_HOLIDAY', 'work_calendar', created.holidayDate, `เพิ่มวันหยุด: ${created.nameTh}`);
+      return jsonResponse({ holiday: created });
+    }
+
+    const holMatch = urlPath.match(/^\/api\/holidays\/(\d+)$/);
+    if (method === 'DELETE' && holMatch) {
+      await deleteDoc(doc(db, 'workCalendar', holMatch[1]));
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && urlPath === '/api/settings') {
+      for (const [k, v] of Object.entries(body)) {
+        await setDoc(doc(db, 'systemSettings', k), {
+          settingKey: k,
+          settingValue: String(v).slice(0, 300),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await appendAuditLog('UPDATE_SYSTEM_SETTINGS', 'system_settings', 'approvers', 'อัปเดตรายชื่อผู้มีอำนาจอนุมัติและตั้งค่าระบบ');
+      return jsonResponse({ ok: true });
+    }
+
+    if (method === 'POST' && urlPath === '/api/notifications/read-all') {
+      const userSnap = await getDoc(doc(db, 'userAccounts', fbUser.uid));
+      const acc = userSnap.exists() ? userSnap.data() : null;
+      const role = acc?.role || 'staff';
+      const notifSnaps =
+        role === 'admin'
+          ? await getDocs(query(collection(db, 'notifications'), where('isRead', '==', false), limit(30)))
+          : await getDocs(query(collection(db, 'notifications'), where('targetRole', '==', role), limit(30)));
+      for (const d of notifSnaps.docs) {
+        await updateDoc(d.ref, { isRead: true });
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    return jsonResponse({ error: `ไม่พบเส้นทาง API: ${urlPath}` }, 404);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ Firebase';
+    return jsonResponse({ error: msg }, 400);
+  }
+}

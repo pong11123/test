@@ -1,12 +1,27 @@
 import type { DayPeriod, LeaveStatus, UserRole } from '../shared/leaveCalculations.ts';
 
-export interface AppUser {
+export interface UserPermissions {
+  canSubmitLeave: boolean;
+  canApproveHead: boolean;
+  canApproveFinal: boolean;
+  canManageStaff: boolean;
+  canManagePolicies: boolean;
+  canManagePermissions: boolean;
+  canViewAllReports: boolean;
+}
+
+export interface AppUser extends UserPermissions {
   id: number;
   uid: string;
+  username: string;
   email: string;
   displayName: string;
   role: UserRole;
   employeeId: number | null;
+  departmentId: number | null;
+  status: 'active' | 'pending' | 'suspended';
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface EmploymentType {
@@ -98,6 +113,8 @@ export interface LeaveRequest {
   id: number;
   requestNo: string;
   employeeId: number;
+  departmentId?: number;
+  ownerUid?: string;
   leaveTypeId: number;
   policyId: number | null;
   startDate: string;
@@ -118,19 +135,26 @@ export interface LeaveRequest {
 export interface LeaveApproval {
   id: number;
   leaveRequestId: number;
+  employeeId?: number;
+  departmentId?: number;
+  ownerUid?: string;
   stepLevel: number;
   approverUserId: number | null;
+  approverUid?: string;
   approverName: string;
   approverPosition: string;
   action: string;
   comment: string;
-  manpowerSnapshot: string;
+  manpowerSnapshot?: string;
+  manpowerRemaining?: number;
+  manpowerMinRequired?: number;
   actedAt: string;
 }
 
 export interface LeaveAttachmentMeta {
   id: number;
   leaveRequestId: number;
+  ownerUid?: string;
   fileName: string;
   mimeType: string;
   fileSize: number;
@@ -149,6 +173,7 @@ export interface NotificationItem {
   id: number;
   targetRole: string;
   targetEmployeeId: number | null;
+  targetUid?: string | null;
   title: string;
   message: string;
   isRead: boolean;
@@ -159,6 +184,7 @@ export interface NotificationItem {
 export interface AuditLogItem {
   id: number;
   actorUserId: number | null;
+  actorUid?: string;
   actorEmail: string;
   action: string;
   entityType: string;
@@ -169,6 +195,8 @@ export interface AuditLogItem {
 
 export interface BootstrapData {
   currentUser: AppUser | null;
+  allUserAccounts?: AppUser[];
+  needsSeed?: boolean;
   employmentTypes: EmploymentType[];
   departments: Department[];
   positions: Position[];

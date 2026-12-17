@@ -12,17 +12,19 @@ import {
   LogOut,
   Menu,
   Settings,
+  Shield,
   Users,
   X,
 } from 'lucide-react';
 import {
   auth,
   authFetch,
-  detectRuntimeMode,
   logOut,
+  registerWithUsernamePassword,
   signInWithGoogle,
-  type RuntimeMode,
+  signInWithUsernamePassword,
 } from './lib/firebase.ts';
+import { ensureCurrentUserAccount, getFirebaseBootstrapData } from './lib/firebaseDb.ts';
 import { ROLE_META, type UserRole } from './shared/leaveCalculations.ts';
 import type { BootstrapData } from './types/leave.ts';
 import { ApprovalsView } from './components/ApprovalsView.tsx';
@@ -34,6 +36,7 @@ import { LeaveRequestsListView } from './components/LeaveRequestsListView.tsx';
 import { PolicySettingsView } from './components/PolicySettingsView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { StaffManagementView } from './components/StaffManagementView.tsx';
+import { UserPermissionsView } from './components/UserPermissionsView.tsx';
 
 type NavTab =
   | 'dashboard'
@@ -43,9 +46,10 @@ type NavTab =
   | 'calendar'
   | 'staff'
   | 'policies'
-  | 'reports';
+  | 'reports'
+  | 'users';
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
+const ALL_NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'dashboard', label: 'ภาพรวมระบบ', icon: LayoutDashboard },
   { id: 'request', label: 'ยื่นขอลา', icon: FilePlus2 },
   { id: 'approvals', label: 'อนุมัติการลา', icon: CheckSquare },
@@ -54,13 +58,35 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard
   { id: 'staff', label: 'จัดการบุคลากร', icon: Users },
   { id: 'policies', label: 'ตั้งค่าสิทธิการลา', icon: Settings },
   { id: 'reports', label: 'รายงานสถิติ', icon: BarChart3 },
+  { id: 'users', label: 'สิทธิ์ผู้ใช้งาน', icon: Shield },
 ];
+
+function mapFirebaseAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/email-already-in-use') {
+    return 'ชื่อผู้ใช้หรืออีเมลนี้ถูกสมัครใช้งานไปแล้ว กรุณาเข้าสู่ระบบหรือใช้ชื่อผู้ใช้อื่น';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง';
+  }
+  if (code === 'auth/weak-password') {
+    return 'รหัสผ่านสั้นเกินไป กรุณาตั้งอย่างน้อย 6 ตัวอักษร';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'กรุณาเปิดใช้งานการเข้าสู่ระบบแบบ Email/Password ใน Firebase Console (Authentication -> Sign-in method) ก่อนสมัครด้วยชื่อผู้ใช้และรหัสผ่าน หรือเข้าสู่ระบบด้วย Google Account';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'โดเมนนี้ยังไม่ได้เพิ่มใน Authorized domains ของ Firebase Authentication กรุณาเพิ่มโดเมนนี้ใน Firebase Console';
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return 'ยกเลิกการเข้าสู่ระบบด้วย Google';
+  }
+  return err instanceof Error ? err.message : 'เข้าสู่ระบบไม่สำเร็จ';
+}
 
 export default function App() {
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode | null>(null);
-  const [staticSignedIn, setStaticSignedIn] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -75,9 +101,6 @@ export default function App() {
   const todayIso = '2026-12-16';
 
   useEffect(() => {
-    void detectRuntimeMode().then((mode) => {
-      setRuntimeMode(mode);
-    });
     const unsub = onAuthStateChanged(auth, (user) => {
       setFbUser(user);
       setAuthReady(true);
@@ -85,67 +108,65 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  const isAuthenticated =
-    runtimeMode === 'static' ? staticSignedIn : runtimeMode === 'server' && fbUser !== null;
-
   const loadBootstrap = useCallback(async () => {
-    if (!runtimeMode) return;
-    if (runtimeMode === 'server' && !auth.currentUser) return;
+    if (!auth.currentUser) return;
     setLoadingData(true);
     setDataError(null);
     try {
-      const res = await authFetch('/api/bootstrap');
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'ไม่สามารถโหลดข้อมูลได้');
-      setData(json as BootstrapData);
+      const bootstrap = await getFirebaseBootstrapData();
+      setData(bootstrap);
     } catch (err) {
-      setDataError(err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อฐานข้อมูล');
+      setDataError(err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อฐานข้อมูล Firebase');
     } finally {
       setLoadingData(false);
     }
-  }, [runtimeMode]);
+  }, []);
 
   useEffect(() => {
-    if (isAuthenticated && runtimeMode) {
+    if (fbUser) {
       void loadBootstrap();
-    } else if (!isAuthenticated) {
+    } else {
       setData(null);
     }
-  }, [isAuthenticated, runtimeMode, loadBootstrap]);
+  }, [fbUser, loadBootstrap]);
 
-  const handleSignIn = async () => {
-    if (runtimeMode === 'static') {
-      setStaticSignedIn(true);
-      return;
-    }
+  const handleGoogleSignIn = async () => {
     setAuthBusy(true);
     setAuthError(null);
     try {
       await signInWithGoogle();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'เข้าสู่ระบบไม่สำเร็จ');
+      setAuthError(mapFirebaseAuthError(err));
     } finally {
       setAuthBusy(false);
     }
   };
 
-  const handleSignOut = () => {
-    if (runtimeMode === 'static') {
-      setStaticSignedIn(false);
-      return;
+  const handlePasswordSignIn = async (usernameOrEmail: string, password: string) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithUsernamePassword(usernameOrEmail, password);
+    } catch (err) {
+      setAuthError(mapFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
     }
-    void logOut();
   };
 
-  const handleRoleSwitch = async (role: UserRole, employeeId: number | null) => {
+  const handleRegister = async (params: { username: string; password: string; displayName: string }) => {
+    setAuthBusy(true);
+    setAuthError(null);
     try {
-      await authFetch('/api/session/profile', {
-        method: 'POST',
-        body: JSON.stringify({ role, employeeId }),
+      await registerWithUsernamePassword(params);
+      await ensureCurrentUserAccount({
+        username: params.username,
+        displayName: params.displayName,
       });
-      await loadBootstrap();
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      setAuthError(mapFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
     }
   };
 
@@ -158,7 +179,7 @@ export default function App() {
     }
   };
 
-  if (!authReady || !runtimeMode) {
+  if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
         กำลังตรวจสอบสถานะผู้ใช้งาน...
@@ -166,16 +187,48 @@ export default function App() {
     );
   }
 
-  if (!isAuthenticated) {
+  if (!fbUser) {
     return (
       <AuthGate
-        onSignIn={handleSignIn}
+        onGoogleSignIn={handleGoogleSignIn}
+        onPasswordSignIn={handlePasswordSignIn}
+        onRegister={handleRegister}
         loading={authBusy}
         error={authError}
-        staticMode={runtimeMode === 'static'}
       />
     );
   }
+
+  const currentUser = data?.currentUser;
+  const activeRole = (currentUser?.role as UserRole) || 'staff';
+  const isAdmin = activeRole === 'admin';
+
+  const visibleNavItems = ALL_NAV_ITEMS.filter((item) => {
+    if (!currentUser) return item.id === 'dashboard';
+    if (isAdmin) return true;
+    switch (item.id) {
+      case 'dashboard':
+      case 'calendar':
+        return true;
+      case 'request':
+      case 'requests':
+        return currentUser.canSubmitLeave;
+      case 'approvals':
+        return currentUser.canApproveHead || currentUser.canApproveFinal;
+      case 'staff':
+        return currentUser.canManageStaff;
+      case 'policies':
+        return currentUser.canManagePolicies;
+      case 'reports':
+        return currentUser.canViewAllReports;
+      case 'users':
+        return currentUser.canManagePermissions;
+      default:
+        return false;
+    }
+  });
+
+  const safeActiveTab = visibleNavItems.some((i) => i.id === activeTab) ? activeTab : 'dashboard';
 
   const pendingCount =
     data?.leaveRequests.filter(
@@ -186,8 +239,7 @@ export default function App() {
     ).length ?? 0;
 
   const unreadNotifCount = data?.notifications.filter((n) => !n.isRead).length ?? 0;
-  const activeRole = (data?.currentUser?.role as UserRole) || 'admin';
-  const currentTabMeta = NAV_ITEMS.find((n) => n.id === activeTab);
+  const currentTabMeta = visibleNavItems.find((n) => n.id === safeActiveTab);
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -208,9 +260,9 @@ export default function App() {
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
-            const isActive = activeTab === item.id;
+            const isActive = safeActiveTab === item.id;
             return (
               <button
                 key={item.id}
@@ -236,36 +288,26 @@ export default function App() {
           })}
         </nav>
 
-        {/* Role & Employee Context Selector inside Sidebar Footer */}
+        {/* User Profile & Role Badge in Sidebar Footer */}
         <div className="p-4 border-t border-white/10 space-y-3 text-xs">
-          <div>
-            <label className="block text-slate-400 mb-1">บทบาทผู้ใช้งาน (RBAC)</label>
-            <select
-              value={activeRole}
-              onChange={(e) =>
-                handleRoleSwitch(e.target.value as UserRole, data?.currentUser?.employeeId ?? null)
-              }
-              className="w-full px-2.5 py-1.5 rounded bg-slate-900/60 border border-white/15 text-white text-xs"
-            >
-              {(Object.keys(ROLE_META) as UserRole[]).map((r) => (
-                <option key={r} value={r}>
-                  {ROLE_META[r].label}
-                </option>
-              ))}
-            </select>
+          <div className="px-2.5 py-2 rounded bg-slate-900/50 border border-white/10">
+            <div className="text-[10px] text-slate-400">สิทธิ์การใช้งานปัจจุบัน</div>
+            <div className="font-semibold text-teal-300 mt-0.5">
+              {ROLE_META[activeRole]?.label || activeRole}
+            </div>
           </div>
           <div className="flex items-center justify-between gap-2 pt-1">
             <div className="min-w-0">
               <div className="font-medium text-white truncate">
-                {fbUser?.displayName || fbUser?.email || data?.currentUser?.displayName || 'ผู้ดูแลระบบ'}
+                {currentUser?.displayName || fbUser.displayName || fbUser.email}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                {fbUser?.email || data?.currentUser?.email || 'surin-eng@surinhosp.go.th'}
+                @{currentUser?.username || fbUser.email}
               </div>
             </div>
             <button
               type="button"
-              onClick={handleSignOut}
+              onClick={() => void logOut()}
               className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded cursor-pointer"
               title="ออกจากระบบ"
             >
@@ -294,7 +336,7 @@ export default function App() {
               </button>
             </div>
             <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 return (
                   <button
@@ -305,7 +347,7 @@ export default function App() {
                       setMobileNavOpen(false);
                     }}
                     className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium ${
-                      activeTab === item.id
+                      safeActiveTab === item.id
                         ? 'bg-[#0D9488] text-white'
                         : 'text-slate-300 hover:bg-white/10'
                     }`}
@@ -317,10 +359,8 @@ export default function App() {
               })}
             </nav>
             <div className="p-4 border-t border-white/10 flex items-center justify-between text-xs">
-              <span className="truncate">
-                {fbUser?.email || data?.currentUser?.email || 'surin-eng@surinhosp.go.th'}
-              </span>
-              <button type="button" onClick={handleSignOut} className="text-slate-300">
+              <span className="truncate">{currentUser?.displayName || fbUser.email}</span>
+              <button type="button" onClick={() => void logOut()} className="text-slate-300">
                 ออกจากระบบ
               </button>
             </div>
@@ -349,7 +389,6 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            {/* Real Notification Bell */}
             <div className="relative">
               <button
                 type="button"
@@ -397,13 +436,15 @@ export default function App() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('request')}
-              className="px-4 py-2 bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              ยื่นขอลา
-            </button>
+            {(!currentUser || currentUser.canSubmitLeave) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('request')}
+                className="px-4 py-2 bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                ยื่นขอลา
+              </button>
+            )}
           </div>
         </header>
 
@@ -430,38 +471,57 @@ export default function App() {
               </div>
               <div className="h-80 bg-white border border-slate-200 rounded-xl" />
             </div>
+          ) : data?.needsSeed ? (
+            <div className="bg-white border border-amber-200 rounded-xl p-6 max-w-xl mx-auto mt-8 space-y-3 text-center">
+              <h2 className="text-base font-bold text-slate-900">
+                รอผู้ดูแลระบบนำเข้าข้อมูลเริ่มต้นเข้าสู่ Firebase
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                บัญชีของคุณ ({currentUser?.displayName}) ถูกสร้างใน Firebase เรียบร้อยแล้ว ขณะนี้ระบบกำลังรอผู้ดูแลระบบหลักเข้าสู่ระบบครั้งแรกเพื่อนำเข้าข้อมูลบุคลากร 40 รายและกำหนดสิทธิ์การใช้งานให้คุณ
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadBootstrap()}
+                className="px-4 py-2 bg-[#0D9488] text-white text-xs font-medium rounded-lg cursor-pointer"
+              >
+                รีเฟรชข้อมูล
+              </button>
+            </div>
           ) : data ? (
             <>
-              {activeTab === 'dashboard' && (
+              {safeActiveTab === 'dashboard' && (
                 <DashboardView
                   data={data}
                   todayIso={todayIso}
                   onNavigate={(t) => setActiveTab(t as NavTab)}
                 />
               )}
-              {activeTab === 'request' && (
+              {safeActiveTab === 'request' && (
                 <LeaveRequestFormView
                   data={data}
                   todayIso={todayIso}
                   onSuccess={loadBootstrap}
                 />
               )}
-              {activeTab === 'approvals' && (
+              {safeActiveTab === 'approvals' && (
                 <ApprovalsView data={data} onRefresh={loadBootstrap} />
               )}
-              {activeTab === 'requests' && (
+              {safeActiveTab === 'requests' && (
                 <LeaveRequestsListView data={data} onRefresh={loadBootstrap} />
               )}
-              {activeTab === 'calendar' && (
+              {safeActiveTab === 'calendar' && (
                 <LeaveCalendarView data={data} todayIso={todayIso} />
               )}
-              {activeTab === 'staff' && (
+              {safeActiveTab === 'staff' && (
                 <StaffManagementView data={data} onRefresh={loadBootstrap} />
               )}
-              {activeTab === 'policies' && (
+              {safeActiveTab === 'policies' && (
                 <PolicySettingsView data={data} onRefresh={loadBootstrap} />
               )}
-              {activeTab === 'reports' && <ReportsView data={data} />}
+              {safeActiveTab === 'reports' && <ReportsView data={data} />}
+              {safeActiveTab === 'users' && (
+                <UserPermissionsView data={data} onRefresh={loadBootstrap} />
+              )}
             </>
           ) : null}
         </main>

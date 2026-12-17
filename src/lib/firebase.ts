@@ -1,70 +1,114 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { getApp, getApps, initializeApp } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  GoogleAuthProvider,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { handleStaticApi } from './staticEngine.ts';
-
-export type RuntimeMode = 'server' | 'static';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
-export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
-export const logOut = () => signOut(auth);
-
-let detectedModePromise: Promise<RuntimeMode> | null = null;
-let resolvedMode: RuntimeMode | null = null;
-
-export function detectRuntimeMode(): Promise<RuntimeMode> {
-  if (resolvedMode) return Promise.resolve(resolvedMode);
-  if (!detectedModePromise) {
-    detectedModePromise = (async () => {
-      if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
-        resolvedMode = 'static';
-        return resolvedMode;
-      }
-      try {
-        const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 3000);
-        const res = await fetch('/api/health', {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        window.clearTimeout(timer);
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          const data = (await res.json()) as { status?: string };
-          if (data?.status === 'ok') {
-            resolvedMode = 'server';
-            return resolvedMode;
-          }
-        }
-      } catch {
-        // No Express backend reachable (static hosting)
-      }
-      resolvedMode = 'static';
-      return resolvedMode;
-    })();
-  }
-  return detectedModePromise;
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
 }
 
-export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  const mode = await detectRuntimeMode();
-  if (mode === 'static') {
-    return handleStaticApi(input, init);
-  }
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
 
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+void testConnection();
+
+export function usernameToFirebaseEmail(usernameOrEmail: string): string {
+  const cleaned = usernameOrEmail.trim().toLowerCase();
+  if (cleaned.includes('@')) return cleaned;
+  const safeUser = cleaned.replace(/[^a-z0-9._-]/g, '');
+  return `${safeUser}@surinhosp.local`;
+}
+
+export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
+
+export async function signInWithUsernamePassword(usernameOrEmail: string, password: string) {
+  return signInWithEmailAndPassword(auth, usernameToFirebaseEmail(usernameOrEmail), password);
+}
+
+export async function registerWithUsernamePassword(params: {
+  username: string;
+  password: string;
+  displayName: string;
+}) {
+  const email = usernameToFirebaseEmail(params.username);
+  const cred = await createUserWithEmailAndPassword(auth, email, params.password);
+  if (params.displayName.trim()) {
+    await updateProfile(cred.user, { displayName: params.displayName.trim() });
+  }
+  return cred;
+}
+
+export const logOut = () => signOut(auth);
+
+export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   await auth.authStateReady();
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('กรุณาเข้าสู่ระบบก่อนดำเนินการ');
-  }
-  const token = await user.getIdToken();
-  const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${token}`);
-  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-  return fetch(input, { ...init, headers });
+  const { handleFirebaseApi } = await import('./firebaseDb.ts');
+  return handleFirebaseApi(input, init);
 }
