@@ -1,0 +1,6 @@
+{
+  "name": "Surin Hospital Leave Management",
+  "description": "ระบบบริหารจัดการการลาออนไลน์และกำลังคน กลุ่มงานโครงสร้างพื้นฐานและวิศวกรรมการแพทย์ โรงพยาบาลสุรินทร์",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
