@@ -512,7 +512,7 @@ export default function App() {
                 <LeaveRequestsListView data={data} onRefresh={loadBootstrap} />
               )}
               {safeActiveTab === 'calendar' && (
-                <LeaveCalendarView data={data} todayIso={todayIso} />
+                <LeaveCalendarView data={data} todayIso={todayIso} onRefresh={loadBootstrap} />
               )}
               {safeActiveTab === 'staff' && (
                 <StaffManagementView data={data} onRefresh={loadBootstrap} />

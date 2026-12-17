@@ -1,21 +1,13 @@
 import { useMemo, useState } from 'react';
+import { Ban, Edit3, Eye, Search, Trash2 } from 'lucide-react';
+import { auth } from '../lib/firebase.ts';
 import {
-  Ban,
-  Eye,
-  Printer,
-  RotateCcw,
-  Search,
-  X,
-} from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
-import {
-  DAY_PERIOD_LABELS,
   formatThaiDate,
-  formatThaiDateTime,
   LEAVE_STATUS_META,
   type LeaveStatus,
 } from '../shared/leaveCalculations.ts';
 import type { BootstrapData, LeaveRequest } from '../types/leave.ts';
+import { LeaveRequestDetailModal } from './LeaveRequestDetailModal.tsx';
 import { StaffAvatar } from './StaffAvatar.tsx';
 import { StatusText } from './StatusText.tsx';
 
@@ -29,19 +21,18 @@ export function LeaveRequestsListView({ data, onRefresh }: LeaveRequestsListView
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [deptFilter, setDeptFilter] = useState<string>('all');
   const [empTypeFilter, setEmpTypeFilter] = useState<string>('all');
-  const [activeReq, setActiveReq] = useState<LeaveRequest | null>(null);
-  const [printMode, setPrintMode] = useState(false);
-  const [editReason, setEditReason] = useState('');
-  const [editStart, setEditStart] = useState('');
-  const [editEnd, setEditEnd] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [modalState, setModalState] = useState<{
+    req: LeaveRequest;
+    mode: 'view' | 'edit' | 'cancel' | 'delete';
+  } | null>(null);
+
+  const isAdmin = data.currentUser?.role === 'admin';
+  const currentUid = auth.currentUser?.uid;
 
   const getEmp = (id: number) => data.employees.find((e) => e.id === id);
   const getDept = (id: number) => data.departments.find((d) => d.id === id);
   const getEt = (id: number) => data.employmentTypes.find((et) => et.id === id);
   const getLt = (id: number) => data.leaveTypes.find((lt) => lt.id === id);
-  const getPos = (id: number) => data.positions.find((p) => p.id === id);
 
   const filtered = useMemo(() => {
     return data.leaveRequests.filter((r) => {
@@ -64,48 +55,13 @@ export function LeaveRequestsListView({ data, onRefresh }: LeaveRequestsListView
     });
   }, [data.leaveRequests, statusFilter, deptFilter, empTypeFilter, search, data.employees]);
 
-  const openDetail = (req: LeaveRequest) => {
-    setActiveReq(req);
-    setEditReason(req.reason);
-    setEditStart(req.startDate);
-    setEditEnd(req.endDate);
-    setPrintMode(false);
-    setMsg(null);
-  };
-
-  const handleAction = async (
-    reqId: number,
-    action: 'cancel' | 'submit_draft' | 'resubmit',
-    updatedFields?: Record<string, unknown>,
-  ) => {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await authFetch(`/api/leaves/${reqId}/action`, {
-        method: 'POST',
-        body: JSON.stringify({
-          action,
-          comment: action === 'cancel' ? 'ผู้ใช้งานขอยกเลิกใบลาและคืนสิทธิ' : 'ส่งข้อมูลแก้ไขเข้าสู่ระบบ',
-          updatedFields,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'ดำเนินการไม่สำเร็จ');
-      setMsg('อัปเดตสถานะใบลาเรียบร้อยแล้ว');
-      setActiveReq(null);
-      await onRefresh();
-    } catch (err) {
-      setMsg(err instanceof Error ? err.message : 'เกิดข้อผิดพลาด');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 no-print">
         <div>
-          <p className="text-xs font-medium text-teal-700">ติดตามสถานะคำขอลาทั้ง 8 สถานะ และพิมพ์แบบใบลา</p>
+          <p className="text-xs font-medium text-teal-700">
+            ติดตามสถานะคำขอลา แก้ไข ยกเลิก ลบ และพิมพ์แบบใบลา
+          </p>
           <h1 className="text-2xl font-bold text-slate-900 mt-0.5">ทะเบียนรายการใบลา</h1>
         </div>
         <div className="text-xs text-slate-500 font-mono-num">
@@ -163,12 +119,6 @@ export function LeaveRequestsListView({ data, onRefresh }: LeaveRequestsListView
         </select>
       </div>
 
-      {msg && (
-        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800 no-print">
-          {msg}
-        </div>
-      )}
-
       {/* Requests Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden no-print">
         <div className="overflow-x-auto">
@@ -198,6 +148,22 @@ export function LeaveRequestsListView({ data, onRefresh }: LeaveRequestsListView
                   const et = emp ? getEt(emp.employmentTypeId) : undefined;
                   const dept = emp ? getDept(emp.departmentId) : undefined;
                   const lt = getLt(req.leaveTypeId);
+                  const isOwner = Boolean(
+                    (currentUid && req.ownerUid === currentUid) ||
+                      (data.currentUser?.employeeId && data.currentUser.employeeId === req.employeeId),
+                  );
+                  const canEdit =
+                    isAdmin ||
+                    (isOwner &&
+                      (req.status === 'draft' ||
+                        req.status === 'revision_requested' ||
+                        req.status === 'pending_head'));
+                  const canCancel =
+                    req.status !== 'cancelled' &&
+                    req.status !== 'rejected' &&
+                    (isAdmin || (isOwner && req.status !== 'approved'));
+                  const canDelete = isAdmin || (isOwner && req.status === 'draft');
+
                   return (
                     <tr key={req.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3 font-mono-num text-xs text-slate-700 font-medium whitespace-nowrap">
@@ -228,14 +194,47 @@ export function LeaveRequestsListView({ data, onRefresh }: LeaveRequestsListView
                         <StatusText status={req.status} />
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openDetail(req)}
-                          className="px-2.5 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded-md inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>รายละเอียด</span>
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setModalState({ req, mode: 'view' })}
+                            className="px-2 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                            title="ดูรายละเอียด"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>รายละเอียด</span>
+                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => setModalState({ req, mode: 'edit' })}
+                              className="p-1.5 text-slate-600 hover:text-teal-700 hover:bg-teal-50 rounded-md cursor-pointer"
+                              title="แก้ไขใบลา"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canCancel && (
+                            <button
+                              type="button"
+                              onClick={() => setModalState({ req, mode: 'cancel' })}
+                              className="p-1.5 text-slate-600 hover:text-amber-700 hover:bg-amber-50 rounded-md cursor-pointer"
+                              title="ยกเลิกใบลาและคืนสิทธิ"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => setModalState({ req, mode: 'delete' })}
+                              className="p-1.5 text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-md cursor-pointer"
+                              title="ลบใบลา"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -246,305 +245,14 @@ export function LeaveRequestsListView({ data, onRefresh }: LeaveRequestsListView
         </div>
       </div>
 
-      {/* Modal: Detail + Edit/Cancel + Printable Official Thai Leave Form */}
-      {activeReq && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-3xl w-full p-6 space-y-5 my-8">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3 no-print">
-              <div className="flex items-center gap-3">
-                <h2 className="text-lg font-bold text-slate-900">
-                  {printMode ? 'แบบฟอร์มใบลา (ฉบับพิมพ์ PDF)' : `รายละเอียดใบลา ${activeReq.requestNo}`}
-                </h2>
-                <StatusText status={activeReq.status} />
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPrintMode((v) => !v)}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>{printMode ? 'มุมมองปกติ' : 'ดูแบบฟอร์มราชการ'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveReq(null)}
-                  className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            {printMode ? (
-              /* Official Thai Leave Document Print View */
-              <div className="space-y-5 text-sm text-slate-900 p-4 border border-slate-300 rounded-lg bg-white">
-                <div className="text-center space-y-1">
-                  <div className="text-base font-bold">แบบใบขออนุญาตลา</div>
-                  <div className="text-xs text-slate-600">
-                    กลุ่มงานโครงสร้างพื้นฐานและวิศวกรรมการแพทย์ โรงพยาบาลสุรินทร์
-                  </div>
-                  <div className="text-xs font-mono-num text-slate-500">
-                    เลขที่คำขอ: {activeReq.requestNo}
-                  </div>
-                </div>
-
-                {(() => {
-                  const emp = getEmp(activeReq.employeeId);
-                  const et = emp ? getEt(emp.employmentTypeId) : undefined;
-                  const dept = emp ? getDept(emp.departmentId) : undefined;
-                  const pos = emp ? getPos(emp.positionId) : undefined;
-                  const lt = getLt(activeReq.leaveTypeId);
-                  const rep = activeReq.replacementEmployeeId
-                    ? getEmp(activeReq.replacementEmployeeId)
-                    : undefined;
-                  const approvals = data.leaveApprovals.filter(
-                    (a) => a.leaveRequestId === activeReq.id && a.stepLevel > 0,
-                  );
-
-                  return (
-                    <div className="space-y-4">
-                      <div className="text-right text-xs">
-                        วันที่ยื่นคำขอ: {formatThaiDate(activeReq.createdAt.slice(0, 10))}
-                      </div>
-                      <div className="space-y-1.5 leading-relaxed">
-                        <p>
-                          <strong>เรื่อง:</strong> ขอ{lt?.nameTh}
-                        </p>
-                        <p>
-                          <strong>เรียน:</strong>{' '}
-                          {data.systemSettings['approver_position'] || 'ผู้อำนวยการโรงพยาบาลสุรินทร์'} (ผ่าน{' '}
-                          {data.systemSettings['head_position'] || 'หัวหน้ากลุ่มงานฯ'})
-                        </p>
-                        <p className="pt-2">
-                          ข้าพเจ้า <strong>{emp ? `${emp.prefix}${emp.firstName} ${emp.lastName}` : '-'}</strong>{' '}
-                          รหัสบุคลากร <span className="font-mono-num">{emp?.employeeCode}</span>{' '}
-                          ประเภทการจ้างงาน <strong>{et?.nameTh}</strong> ตำแหน่ง <strong>{pos?.titleTh}</strong>{' '}
-                          สังกัด <strong>{dept?.nameTh}</strong>
-                        </p>
-                        <p>
-                          ขออนุญาต <strong>{lt?.nameTh}</strong> เนื่องจาก {activeReq.reason}
-                        </p>
-                        <p>
-                          ตั้งแต่วันที่ <strong>{formatThaiDate(activeReq.startDate)}</strong> (
-                          {DAY_PERIOD_LABELS[activeReq.startPeriod]}) ถึงวันที่{' '}
-                          <strong>{formatThaiDate(activeReq.endDate)}</strong> (
-                          {DAY_PERIOD_LABELS[activeReq.endPeriod]}) มีกำหนด{' '}
-                          <strong className="font-mono-num">{activeReq.totalDays}</strong> วันทำการ
-                        </p>
-                        <p>
-                          ในระหว่างลามอบหมายให้{' '}
-                          <strong>
-                            {rep ? `${rep.prefix}${rep.firstName} ${rep.lastName}` : '-'}
-                          </strong>{' '}
-                          เป็นผู้ปฏิบัติงานแทน และติดต่อข้าพเจ้าได้ที่ {activeReq.contactInfo || '-'}
-                        </p>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-6 pt-6 border-t border-slate-200 text-xs">
-                        <div className="space-y-2 border border-slate-200 p-3 rounded">
-                          <div className="font-semibold">ความเห็นหัวหน้ากลุ่มงาน (ขั้นที่ 1)</div>
-                          {approvals.find((a) => a.stepLevel === 1) ? (
-                            <>
-                              <div>ผลพิจารณา: {approvals.find((a) => a.stepLevel === 1)?.action}</div>
-                              <div>ความเห็น: {approvals.find((a) => a.stepLevel === 1)?.comment || '-'}</div>
-                              <div className="pt-2">
-                                ลงชื่อ {approvals.find((a) => a.stepLevel === 1)?.approverName}
-                              </div>
-                            </>
-                          ) : (
-                            <div className="text-slate-400">รอการพิจารณา</div>
-                          )}
-                        </div>
-                        <div className="space-y-2 border border-slate-200 p-3 rounded">
-                          <div className="font-semibold">คำสั่งผู้มีอำนาจอนุมัติ (ขั้นที่ 2)</div>
-                          {approvals.find((a) => a.stepLevel === 2) ? (
-                            <>
-                              <div>ผลพิจารณา: {approvals.find((a) => a.stepLevel === 2)?.action}</div>
-                              <div>ความเห็น: {approvals.find((a) => a.stepLevel === 2)?.comment || '-'}</div>
-                              <div className="pt-2">
-                                ลงชื่อ {approvals.find((a) => a.stepLevel === 2)?.approverName}
-                              </div>
-                            </>
-                          ) : (
-                            <div className="text-slate-400">รอการอนุมัติ</div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex justify-end pt-2 no-print">
-                        <button
-                          type="button"
-                          onClick={() => window.print()}
-                          className="px-4 py-2 bg-[#0F2942] text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>สั่งพิมพ์ / บันทึกเป็น PDF</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-            ) : (
-              /* Interactive Detail / Resubmit / Cancel View */
-              <div className="space-y-5">
-                {(() => {
-                  const emp = getEmp(activeReq.employeeId);
-                  const dept = emp ? getDept(emp.departmentId) : undefined;
-                  const et = emp ? getEt(emp.employmentTypeId) : undefined;
-                  const lt = getLt(activeReq.leaveTypeId);
-                  const approvals = data.leaveApprovals.filter(
-                    (a) => a.leaveRequestId === activeReq.id,
-                  );
-                  const canEdit =
-                    activeReq.status === 'draft' || activeReq.status === 'revision_requested';
-                  const canCancel =
-                    activeReq.status !== 'cancelled' && activeReq.status !== 'rejected';
-
-                  return (
-                    <>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm bg-slate-50 p-4 rounded-lg border border-slate-200">
-                        <div>
-                          <div className="text-xs text-slate-500">ผู้ยื่นลา</div>
-                          <div className="font-semibold text-slate-900">
-                            {emp ? `${emp.prefix}${emp.firstName} ${emp.lastName}` : '-'}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-xs text-slate-500">ประเภทการจ้าง</div>
-                          <div className="text-slate-800">{et?.nameTh}</div>
-                        </div>
-                        <div>
-                          <div className="text-xs text-slate-500">กลุ่มงานย่อย</div>
-                          <div className="text-slate-800">{dept?.nameTh}</div>
-                        </div>
-                        <div>
-                          <div className="text-xs text-slate-500">ประเภท / จำนวนวัน</div>
-                          <div className="font-semibold text-teal-700 font-mono-num">
-                            {lt?.nameTh} ({activeReq.totalDays} วัน)
-                          </div>
-                        </div>
-                      </div>
-
-                      {canEdit ? (
-                        <div className="space-y-3 p-4 border border-amber-200 bg-amber-50/40 rounded-lg">
-                          <div className="text-xs font-semibold text-amber-800">
-                            แก้ไขข้อมูลใบลาเพื่อส่งเข้าสู่ระบบอนุมัติ
-                          </div>
-                          <div className="grid grid-cols-2 gap-3">
-                            <div>
-                              <label className="block text-xs text-slate-600 mb-1">วันที่เริ่มลา</label>
-                              <input
-                                type="date"
-                                value={editStart}
-                                onChange={(e) => setEditStart(e.target.value)}
-                                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono-num"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-xs text-slate-600 mb-1">วันที่สิ้นสุด</label>
-                              <input
-                                type="date"
-                                value={editEnd}
-                                onChange={(e) => setEditEnd(e.target.value)}
-                                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono-num"
-                              />
-                            </div>
-                          </div>
-                          <div>
-                            <label className="block text-xs text-slate-600 mb-1">เหตุผลการลา</label>
-                            <textarea
-                              rows={2}
-                              value={editReason}
-                              onChange={(e) => setEditReason(e.target.value)}
-                              className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="text-sm space-y-2">
-                          <div>
-                            <span className="text-xs text-slate-500">ช่วงวันที่: </span>
-                            <span className="font-mono-num font-medium">
-                              {formatThaiDate(activeReq.startDate)} – {formatThaiDate(activeReq.endDate)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-xs text-slate-500">เหตุผล: </span>
-                            <span>{activeReq.reason}</span>
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="space-y-2">
-                        <div className="text-xs font-semibold text-slate-700">
-                          Timeline การดำเนินงานและอนุมัติ 2 ระดับ
-                        </div>
-                        {approvals.length === 0 ? (
-                          <p className="text-xs text-slate-500">ยังไม่มีประวัติการพิจารณา (ร่างใบลา)</p>
-                        ) : (
-                          <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-                            {approvals.map((ap) => (
-                              <div key={ap.id} className="px-3.5 py-2.5 text-xs">
-                                <div className="flex justify-between font-medium text-slate-900">
-                                  <span>
-                                    {ap.approverName} ({ap.approverPosition})
-                                  </span>
-                                  <span className="font-mono-num text-slate-400">
-                                    {formatThaiDateTime(ap.actedAt)}
-                                  </span>
-                                </div>
-                                <div className="text-slate-600 mt-0.5">
-                                  [{ap.action}] {ap.comment}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-slate-200">
-                        {canCancel && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleAction(activeReq.id, 'cancel')}
-                            className="px-3.5 py-2 text-xs font-medium text-red-700 border border-red-300 hover:bg-red-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Ban className="w-3.5 h-3.5" />
-                            <span>ยกเลิกใบลาและคืนสิทธิ</span>
-                          </button>
-                        )}
-                        {canEdit && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              handleAction(
-                                activeReq.id,
-                                activeReq.status === 'draft' ? 'submit_draft' : 'resubmit',
-                                {
-                                  startDate: editStart,
-                                  endDate: editEnd,
-                                  reason: editReason,
-                                },
-                              )
-                            }
-                            className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>ส่งคำขอเข้าสู่การอนุมัติ</span>
-                          </button>
-                        )}
-                      </div>
-                    </>
-                  );
-                })()}
-              </div>
-            )}
-          </div>
-        </div>
+      {modalState && (
+        <LeaveRequestDetailModal
+          data={data}
+          request={modalState.req}
+          initialMode={modalState.mode}
+          onClose={() => setModalState(null)}
+          onRefresh={onRefresh}
+        />
       )}
     </div>
   );

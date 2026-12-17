@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Users } from 'lucide-react';
+import { Ban, ChevronLeft, ChevronRight, Edit3, Eye, Trash2, Users } from 'lucide-react';
+import { auth } from '../lib/firebase.ts';
 import { formatThaiDate } from '../shared/leaveCalculations.ts';
-import type { BootstrapData } from '../types/leave.ts';
+import type { BootstrapData, LeaveRequest } from '../types/leave.ts';
+import { LeaveRequestDetailModal } from './LeaveRequestDetailModal.tsx';
 import { StatusText } from './StatusText.tsx';
 
 interface LeaveCalendarViewProps {
   data: BootstrapData;
   todayIso: string;
+  onRefresh: () => Promise<void>;
 }
 
 const THAI_MONTHS = [
@@ -26,7 +29,7 @@ const THAI_MONTHS = [
 
 const WEEKDAYS = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
 
-export function LeaveCalendarView({ data, todayIso }: LeaveCalendarViewProps) {
+export function LeaveCalendarView({ data, todayIso, onRefresh }: LeaveCalendarViewProps) {
   const initialDate = todayIso.split('-').map(Number);
   const [year, setYear] = useState(initialDate[0] || 2026);
   const [month, setMonth] = useState((initialDate[1] || 12) - 1); // 0-indexed
@@ -35,6 +38,13 @@ export function LeaveCalendarView({ data, todayIso }: LeaveCalendarViewProps) {
   const [deptFilter, setDeptFilter] = useState<string>('all');
   const [empTypeFilter, setEmpTypeFilter] = useState<string>('all');
   const [staffSearch, setStaffSearch] = useState<string>('');
+  const [modalReq, setModalReq] = useState<{
+    req: LeaveRequest;
+    mode: 'view' | 'edit' | 'cancel' | 'delete';
+  } | null>(null);
+
+  const isAdmin = data.currentUser?.role === 'admin';
+  const currentUid = auth.currentUser?.uid;
 
   const getEmp = (id: number) => data.employees.find((e) => e.id === id);
   const getDept = (id: number) => data.departments.find((d) => d.id === id);
@@ -314,8 +324,24 @@ export function LeaveCalendarView({ data, todayIso }: LeaveCalendarViewProps) {
                   const emp = getEmp(r.employeeId);
                   const dept = emp ? getDept(emp.departmentId) : undefined;
                   const lt = getLt(r.leaveTypeId);
+                  const isOwner = Boolean(
+                    (currentUid && r.ownerUid === currentUid) ||
+                      (data.currentUser?.employeeId && data.currentUser.employeeId === r.employeeId),
+                  );
+                  const canEdit =
+                    isAdmin ||
+                    (isOwner &&
+                      (r.status === 'draft' ||
+                        r.status === 'revision_requested' ||
+                        r.status === 'pending_head'));
+                  const canCancel =
+                    r.status !== 'cancelled' &&
+                    r.status !== 'rejected' &&
+                    (isAdmin || (isOwner && r.status !== 'approved'));
+                  const canDelete = isAdmin || (isOwner && r.status === 'draft');
+
                   return (
-                    <div key={r.id} className="p-3 space-y-1">
+                    <div key={r.id} className="p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-semibold text-slate-900">
                           {emp ? `${emp.prefix}${emp.firstName} ${emp.lastName}` : '-'}
@@ -328,11 +354,51 @@ export function LeaveCalendarView({ data, todayIso }: LeaveCalendarViewProps) {
                         </span>
                       </div>
                       <div className="text-xs text-slate-500">{dept?.nameTh}</div>
-                      <div className="flex items-center justify-between pt-1">
+                      <div className="flex items-center justify-between pt-0.5">
                         <span className="text-[11px] font-mono-num text-slate-500">
                           {formatThaiDate(r.startDate)} – {formatThaiDate(r.endDate)}
                         </span>
                         <StatusText status={r.status} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => setModalReq({ req: r, mode: 'view' })}
+                          className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>ดู</span>
+                        </button>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => setModalReq({ req: r, mode: 'edit' })}
+                            className="px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            <span>แก้ไข</span>
+                          </button>
+                        )}
+                        {canCancel && (
+                          <button
+                            type="button"
+                            onClick={() => setModalReq({ req: r, mode: 'cancel' })}
+                            className="px-2 py-1 text-[11px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Ban className="w-3 h-3" />
+                            <span>ยกเลิก</span>
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => setModalReq({ req: r, mode: 'delete' })}
+                            className="px-2 py-1 text-[11px] font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>ลบ</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -342,6 +408,16 @@ export function LeaveCalendarView({ data, todayIso }: LeaveCalendarViewProps) {
           </div>
         </div>
       </div>
+
+      {modalReq && (
+        <LeaveRequestDetailModal
+          data={data}
+          request={modalReq.req}
+          initialMode={modalReq.mode}
+          onClose={() => setModalReq(null)}
+          onRefresh={onRefresh}
+        />
+      )}
     </div>
   );
 }

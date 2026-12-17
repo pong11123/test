@@ -1327,6 +1327,278 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       return jsonResponse({ ok: true, status: nextStatus });
     }
 
+    const leaveItemMatch = urlPath.match(/^\/api\/leaves\/(\d+)$/);
+    if (method === 'PUT' && leaveItemMatch) {
+      const reqId = Number(leaveItemMatch[1]);
+      const reqRef = doc(db, 'leaveRequests', String(reqId));
+      const reqSnap = await getDoc(reqRef);
+      if (!reqSnap.exists()) return jsonResponse({ error: 'ไม่พบคำขอลา' }, 404);
+      const req = normalizeLeaveRequest(reqSnap.data());
+
+      const callerSnap = await getDoc(doc(db, 'userAccounts', fbUser.uid));
+      const caller = callerSnap.exists() ? callerSnap.data() : null;
+      const isAdminCaller =
+        isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) || caller?.role === 'admin';
+      const isOwnerEditable =
+        req.ownerUid === fbUser.uid &&
+        (req.status === 'draft' || req.status === 'revision_requested' || req.status === 'pending_head');
+
+      if (!isAdminCaller && !isOwnerEditable) {
+        return jsonResponse(
+          { error: 'ไม่มีสิทธิ์แก้ไขใบลานี้ (เฉพาะผู้ดูแลระบบ หรือเจ้าของใบลาที่ยังไม่อนุมัติขั้นต้นเท่านั้น)' },
+          403,
+        );
+      }
+
+      const empSnap = await getDoc(doc(db, 'employees', String(req.employeeId)));
+      if (!empSnap.exists()) return jsonResponse({ error: 'ไม่พบข้อมูลบุคลากร' }, 400);
+      const emp = empSnap.data() as Employee;
+
+      const nextLtId = body.leaveTypeId !== undefined ? Number(body.leaveTypeId) : req.leaveTypeId;
+      const ltSnap = await getDoc(doc(db, 'leaveTypes', String(nextLtId)));
+      if (!ltSnap.exists()) return jsonResponse({ error: 'ไม่พบประเภทการลา' }, 400);
+      const lt = ltSnap.data() as LeaveType;
+
+      const startDate = String(body.startDate ?? req.startDate);
+      const endDate = String(body.endDate ?? req.endDate);
+      const startPeriod = (body.startPeriod ?? req.startPeriod) as DayPeriod;
+      const endPeriod = (body.endPeriod ?? req.endPeriod) as DayPeriod;
+      const reason = String(body.reason ?? req.reason).trim().slice(0, 1000);
+      const contactInfo = String(body.contactInfo ?? req.contactInfo).trim().slice(0, 200);
+      const replacementEmployeeId =
+        body.replacementEmployeeId !== undefined
+          ? body.replacementEmployeeId
+            ? Number(body.replacementEmployeeId)
+            : null
+          : req.replacementEmployeeId;
+
+      if (!reason) {
+        return jsonResponse({ error: 'กรุณาระบุเหตุผลการลา' }, 400);
+      }
+      if (endDate < startDate) {
+        return jsonResponse({ error: 'วันที่สิ้นสุดการลาต้องไม่น้อยกว่าวันที่เริ่มลา' }, 400);
+      }
+
+      const holidays = await listDocs<WorkCalendarHoliday>('workCalendar', where('id', '>=', 0), limit(200));
+      const calc = calculateLeaveDays({
+        startDate,
+        endDate,
+        startPeriod,
+        endPeriod,
+        countWeekends: lt.countWeekends,
+        holidayDates: new Set(holidays.map((h) => h.holidayDate)),
+      });
+      if (calc.totalDays <= 0) {
+        return jsonResponse(
+          { error: 'ช่วงวันที่ที่เลือกไม่มีวันทำการที่นับเป็นวันลาได้ กรุณาตรวจสอบปฏิทินวันหยุด' },
+          400,
+        );
+      }
+
+      let nextStatus: LeaveStatus = req.status;
+      if (body.status && isAdminCaller) {
+        nextStatus = body.status as LeaveStatus;
+      } else if (!isAdminCaller && req.status === 'revision_requested') {
+        nextStatus = 'pending_head';
+      }
+
+      const isActiveStatus = (st: LeaveStatus) =>
+        st === 'pending_head' || st === 'head_approved' || st === 'pending_approver' || st === 'approved';
+      if (isActiveStatus(nextStatus)) {
+        const manpower = await computeFirebaseManpower({
+          employeeId: req.employeeId,
+          startDate,
+          endDate,
+          excludeRequestId: reqId,
+        });
+        if (manpower.hasSelfOverlap) {
+          return jsonResponse(
+            { error: 'พบคำขอลาซ้ำซ้อนในช่วงวันที่เดียวกัน กรุณาตรวจสอบรายการใบลาเดิม' },
+            400,
+          );
+        }
+      }
+
+      const policies = (
+        await listDocs<LeavePolicy>('leavePolicies', where('id', '>=', 0), limit(200))
+      ).filter((p) => p.employmentTypeId === emp.employmentTypeId && p.leaveTypeId === nextLtId && p.isActive);
+      const activePolicy =
+        policies.find((p) => p.effectiveFrom <= startDate && (!p.effectiveTo || p.effectiveTo >= startDate)) ??
+        policies[0] ??
+        null;
+
+      const oldFy = getThaiFiscalYear(req.startDate);
+      const newFy = getThaiFiscalYear(startDate);
+      const balDocs = await getDocs(
+        query(collection(db, 'leaveBalances'), where('employeeId', '==', req.employeeId), limit(50)),
+      );
+      const findBalDoc = (ltId: number, fy: number) =>
+        balDocs.docs.find((d) => {
+          const b = d.data() as LeaveBalance;
+          return b.leaveTypeId === ltId && b.fiscalYear === fy;
+        });
+
+      const oldBalDoc = findBalDoc(req.leaveTypeId, oldFy);
+      const newBalDoc = findBalDoc(nextLtId, newFy);
+
+      const oldUsedDelta = req.status === 'approved' ? req.totalDays : 0;
+      const oldPendingDelta =
+        req.status === 'pending_head' || req.status === 'head_approved' || req.status === 'pending_approver'
+          ? req.totalDays
+          : 0;
+      const newUsedDelta = nextStatus === 'approved' ? calc.totalDays : 0;
+      const newPendingDelta =
+        nextStatus === 'pending_head' || nextStatus === 'head_approved' || nextStatus === 'pending_approver'
+          ? calc.totalDays
+          : 0;
+
+      if (oldBalDoc && newBalDoc && oldBalDoc.id === newBalDoc.id) {
+        const b = oldBalDoc.data() as LeaveBalance;
+        const nextUsed = Math.max(0, b.usedDays - oldUsedDelta + newUsedDelta);
+        const nextPending = Math.max(0, b.pendingDays - oldPendingDelta + newPendingDelta);
+        await updateDoc(oldBalDoc.ref, { usedDays: nextUsed, pendingDays: nextPending });
+      } else {
+        if (oldBalDoc && (oldUsedDelta > 0 || oldPendingDelta > 0)) {
+          const ob = oldBalDoc.data() as LeaveBalance;
+          await updateDoc(oldBalDoc.ref, {
+            usedDays: Math.max(0, ob.usedDays - oldUsedDelta),
+            pendingDays: Math.max(0, ob.pendingDays - oldPendingDelta),
+          });
+        }
+        if (newBalDoc && (newUsedDelta > 0 || newPendingDelta > 0)) {
+          const nb = newBalDoc.data() as LeaveBalance;
+          await updateDoc(newBalDoc.ref, {
+            usedDays: Math.max(0, nb.usedDays + newUsedDelta),
+            pendingDays: Math.max(0, nb.pendingDays + newPendingDelta),
+          });
+        }
+      }
+
+      await updateDoc(reqRef, {
+        leaveTypeId: nextLtId,
+        policyId: activePolicy?.id ?? req.policyId,
+        startDate,
+        endDate,
+        startPeriod,
+        endPeriod,
+        totalDays: calc.totalDays,
+        reason,
+        contactInfo,
+        replacementEmployeeId,
+        status: nextStatus,
+        submittedAt:
+          nextStatus === 'pending_head' && !req.submittedAt
+            ? new Date().toISOString()
+            : req.submittedAt,
+        updatedAt: serverTimestamp(),
+      });
+
+      const apId = nextNumericId();
+      const actorName = String(caller?.displayName || fbUser.displayName || fbUser.email || 'ผู้ใช้งาน');
+      await setDoc(doc(db, 'leaveApprovals', String(apId)), {
+        id: apId,
+        leaveRequestId: req.id,
+        employeeId: req.employeeId,
+        departmentId: req.departmentId ?? emp.departmentId,
+        ownerUid: req.ownerUid || fbUser.uid,
+        stepLevel: 0,
+        approverUid: fbUser.uid,
+        approverName: actorName.slice(0, 160),
+        approverPosition: isAdminCaller ? 'ผู้ดูแลระบบ' : 'ผู้ยื่นใบลา',
+        action: 'edited',
+        comment: `แก้ไขรายละเอียดใบลา (${lt.nameTh} ${startDate} ถึง ${endDate}, ${calc.totalDays} วัน)`.slice(0, 600),
+        manpowerRemaining: 0,
+        manpowerMinRequired: 0,
+        actedAt: serverTimestamp(),
+      });
+
+      await appendAuditLog(
+        'EDIT_LEAVE_REQUEST',
+        'leave_request',
+        req.requestNo,
+        `${actorName} แก้ไขใบลาของ ${emp.prefix}${emp.firstName} ${emp.lastName} (${calc.totalDays} วัน)`,
+      );
+      return jsonResponse({ ok: true, totalDays: calc.totalDays, status: nextStatus });
+    }
+
+    if (method === 'DELETE' && leaveItemMatch) {
+      const reqId = Number(leaveItemMatch[1]);
+      const reqRef = doc(db, 'leaveRequests', String(reqId));
+      const reqSnap = await getDoc(reqRef);
+      if (!reqSnap.exists()) return jsonResponse({ error: 'ไม่พบคำขอลา' }, 404);
+      const req = normalizeLeaveRequest(reqSnap.data());
+
+      const callerSnap = await getDoc(doc(db, 'userAccounts', fbUser.uid));
+      const caller = callerSnap.exists() ? callerSnap.data() : null;
+      const isAdminCaller =
+        isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) || caller?.role === 'admin';
+      const isOwnerDraft = req.ownerUid === fbUser.uid && req.status === 'draft';
+
+      if (!isAdminCaller && !isOwnerDraft) {
+        return jsonResponse(
+          { error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่สามารถลบใบลาที่ส่งแล้วได้ (เจ้าของสามารถลบร่างใบลาได้)' },
+          403,
+        );
+      }
+
+      // Restore balance if approved or pending
+      if (
+        req.status === 'approved' ||
+        req.status === 'pending_head' ||
+        req.status === 'head_approved' ||
+        req.status === 'pending_approver'
+      ) {
+        const fy = getThaiFiscalYear(req.startDate);
+        const balDocs = await getDocs(
+          query(collection(db, 'leaveBalances'), where('employeeId', '==', req.employeeId), limit(50)),
+        );
+        const balDoc = balDocs.docs.find((d) => {
+          const b = d.data() as LeaveBalance;
+          return b.leaveTypeId === req.leaveTypeId && b.fiscalYear === fy;
+        });
+        if (balDoc) {
+          const b = balDoc.data() as LeaveBalance;
+          if (req.status === 'approved') {
+            await updateDoc(balDoc.ref, { usedDays: Math.max(0, b.usedDays - req.totalDays) });
+          } else {
+            await updateDoc(balDoc.ref, { pendingDays: Math.max(0, b.pendingDays - req.totalDays) });
+          }
+        }
+      }
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
+        (b) => b.delete(reqRef),
+      ];
+
+      if (isAdminCaller) {
+        const apSnaps = await getDocs(
+          query(collection(db, 'leaveApprovals'), where('leaveRequestId', '==', reqId), limit(100)),
+        );
+        for (const d of apSnaps.docs) ops.push((b) => b.delete(d.ref));
+
+        const attSnaps = await getDocs(
+          query(collection(db, 'leaveAttachments'), where('leaveRequestId', '==', reqId), limit(50)),
+        );
+        for (const d of attSnaps.docs) ops.push((b) => b.delete(d.ref));
+      } else {
+        const attSnaps = await getDocs(
+          query(collection(db, 'leaveAttachments'), where('ownerUid', '==', fbUser.uid), limit(50)),
+        );
+        for (const d of attSnaps.docs) {
+          if (Number(d.data().leaveRequestId) === reqId) ops.push((b) => b.delete(d.ref));
+        }
+      }
+
+      await commitInBatches(ops);
+      await appendAuditLog(
+        'DELETE_LEAVE_REQUEST',
+        'leave_request',
+        req.requestNo,
+        `ลบรายการใบลา ${req.requestNo} ออกจากระบบเรียบร้อยแล้ว`,
+      );
+      return jsonResponse({ ok: true });
+    }
+
     const attMatch = urlPath.match(/^\/api\/attachments\/(\d+)$/);
     if (method === 'GET' && attMatch) {
       const attSnap = await getDoc(doc(db, 'leaveAttachments', attMatch[1]));

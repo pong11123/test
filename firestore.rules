@@ -565,12 +565,14 @@ service cloud.firestore {
           isAdmin() ||
           (
             !(existing().status in ['approved', 'rejected', 'cancelled']) && (
-              // Owner actions: edit draft/revision, resubmit, cancel
+              // Owner actions: edit draft/revision/pending_head, resubmit, cancel
               (existing().ownerUid == request.auth.uid && (
-                (existing().status in ['draft', 'revision_requested'] && incoming().status == 'pending_head' &&
+                (existing().status in ['draft', 'revision_requested', 'pending_head'] &&
+                  incoming().status in ['draft', 'pending_head'] &&
                   incoming().diff(existing()).affectedKeys().hasOnly([
-                    'startDate', 'endDate', 'startPeriod', 'endPeriod', 'totalDays',
-                    'reason', 'contactInfo', 'replacementEmployeeId', 'status', 'submittedAt', 'updatedAt'
+                    'leaveTypeId', 'policyId', 'startDate', 'endDate', 'startPeriod', 'endPeriod',
+                    'totalDays', 'reason', 'contactInfo', 'replacementEmployeeId', 'status',
+                    'submittedAt', 'updatedAt'
                   ])) ||
                 (incoming().status == 'cancelled' &&
                   incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
@@ -587,7 +589,10 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(requestId) && isAdmin();
+      allow delete: if isValidId(requestId) && (
+        isAdmin() ||
+        (isActiveMember() && existing().ownerUid == request.auth.uid && existing().status == 'draft')
+      );
     }
 
     match /leaveApprovals/{approvalId} {
