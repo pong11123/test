@@ -142,10 +142,19 @@ export function ApprovalsView({ data, onRefresh }: ApprovalsViewProps) {
     try {
       const res = await authFetch(`/api/attachments/${attId}`);
       const json = await res.json();
-      if (!res.ok || !json.attachment?.fileData) return;
+      const fileData = String(json.attachment?.fileData || '');
+      if (
+        !res.ok ||
+        !/^data:(image\/(png|jpeg|jpg|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(
+          fileData,
+        )
+      ) {
+        setFeedback({ type: 'err', text: 'รูปแบบไฟล์แนบไม่ปลอดภัยหรือเสียหาย' });
+        return;
+      }
       const link = document.createElement('a');
-      link.href = json.attachment.fileData;
-      link.download = json.attachment.fileName;
+      link.href = fileData;
+      link.download = String(json.attachment.fileName || 'attachment');
       link.click();
     } catch {
       setFeedback({ type: 'err', text: 'ไม่สามารถดาวน์โหลดเอกสารแนบได้' });

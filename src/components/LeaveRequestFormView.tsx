@@ -188,15 +188,27 @@ export function LeaveRequestFormView({
       setAttachment(null);
       return;
     }
-    if (file.size > 2 * 1024 * 1024) {
-      setErrorMsg('ขนาดไฟล์แนบต้องไม่เกิน 2 MB');
+    const allowedTypes = new Set([
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+    ]);
+    if (!allowedTypes.has(file.type)) {
+      setErrorMsg('รองรับเฉพาะไฟล์ PDF, PNG, JPG หรือ WebP เท่านั้น');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 450 * 1024) {
+      setErrorMsg('ขนาดไฟล์แนบต้องไม่เกิน 450 KB เพื่อให้บันทึกบนฐานข้อมูลได้อย่างปลอดภัย');
+      e.target.value = '';
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
       setAttachment({
         fileName: file.name,
-        mimeType: file.type || 'application/octet-stream',
+        mimeType: file.type,
         fileSize: file.size,
         fileData: String(reader.result || ''),
       });

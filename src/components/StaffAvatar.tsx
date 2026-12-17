@@ -40,10 +40,17 @@ export function StaffAvatar({ employee, size = 'md' }: StaffAvatarProps) {
     ? `${employee.prefix}${employee.firstName} ${employee.lastName}`
     : 'เจ้าหน้าที่';
 
-  if (employee?.photoUrl && !imgFailed) {
+  const rawUrl = employee?.photoUrl?.trim() || '';
+  const safePhotoUrl =
+    /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawUrl) ||
+    /^https:\/\//i.test(rawUrl)
+      ? rawUrl
+      : '';
+
+  if (safePhotoUrl && !imgFailed) {
     return (
       <img
-        src={employee.photoUrl}
+        src={safePhotoUrl}
         alt={fullName}
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}

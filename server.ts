@@ -57,32 +57,9 @@ app.get('/api/bootstrap', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// Switch active role / linked employee for testing & RBAC preview
-app.post('/api/session/profile', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const uid = req.user!.uid;
-    const email = req.user!.email ?? '';
-    const { role, employeeId } = req.body as { role: UserRole; employeeId?: number | null };
-    const allowed: UserRole[] = ['staff', 'head', 'approver', 'admin'];
-    if (!allowed.includes(role)) {
-      res.status(400).json({ error: 'บทบาทผู้ใช้งานไม่ถูกต้อง' });
-      return;
-    }
-    const user = await getOrCreateUser(uid, email, (req.user!.name as string | undefined) ?? '');
-    const updated = await updateUserSessionProfile(uid, role, employeeId ?? null);
-    await db.insert(auditLogs).values({
-      actorUserId: user.id,
-      actorEmail: email,
-      action: 'CHANGE_ROLE_VIEW',
-      entityType: 'user',
-      entityId: String(user.id),
-      details: `เปลี่ยนมุมมองบทบาทเป็น ${role}${employeeId ? ` (ผูกกับบุคลากร ID ${employeeId})` : ''}`,
-    });
-    res.json({ user: updated });
-  } catch (error: unknown) {
-    console.error('Update session profile failed:', error);
-    res.status(500).json({ error: 'ไม่สามารถบันทึกการตั้งค่าบทบาทได้' });
-  }
+// Role changes are managed strictly by Admin via Firebase RBAC
+app.post('/api/session/profile', requireAuth, async (_req: AuthRequest, res) => {
+  res.status(403).json({ error: 'ไม่อนุญาตให้เปลี่ยนบทบาทด้วยตนเอง กรุณาให้ผู้ดูแลระบบกำหนดสิทธิ์ผ่านหน้าสิทธิ์ผู้ใช้งาน' });
 });
 
 // Real-time manpower & overlap check before submitting leave

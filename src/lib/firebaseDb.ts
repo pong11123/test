@@ -959,25 +959,6 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       return jsonResponse({ ok: true });
     }
 
-    if (method === 'POST' && urlPath === '/api/session/profile') {
-      const role = body.role as UserRole;
-      const employeeId = (body.employeeId as number | null | undefined) ?? null;
-      const perms = ROLE_DEFAULT_PERMISSIONS[role];
-      let departmentId: number | null = null;
-      if (employeeId) {
-        const empSnap = await getDoc(doc(db, 'employees', String(employeeId)));
-        if (empSnap.exists()) departmentId = Number(empSnap.data().departmentId);
-      }
-      await updateDoc(doc(db, 'userAccounts', fbUser.uid), {
-        role,
-        employeeId,
-        departmentId,
-        ...perms,
-        updatedAt: serverTimestamp(),
-      });
-      return jsonResponse({ ok: true });
-    }
-
     if (method === 'POST' && urlPath === '/api/leaves/check-manpower') {
       const res = await computeFirebaseManpower({
         employeeId: Number(body.employeeId),

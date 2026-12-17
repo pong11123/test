@@ -187,7 +187,10 @@ service cloud.firestore {
         isIsoDate(data.startDate) &&
         (!('contractEndDate' in data) || data.contractEndDate == null || isIsoDate(data.contractEndDate)) &&
         data.employmentStatus in ['active', 'resigned', 'expired'] &&
-        data.photoUrl is string && data.photoUrl.size() <= 150000;
+        data.photoUrl is string && data.photoUrl.size() <= 150000 &&
+        (data.photoUrl == '' ||
+          data.photoUrl.matches('^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$') ||
+          data.photoUrl.matches('^https://.*'));
     }
 
     function isValidEmployeeContact(data) {
@@ -317,7 +320,7 @@ service cloud.firestore {
         data.approverUid is string && data.approverUid.size() <= 128 &&
         data.approverName is string && data.approverName.size() >= 1 && data.approverName.size() <= 160 &&
         data.approverPosition is string && data.approverPosition.size() <= 160 &&
-        data.action in ['submitted', 'approved', 'rejected', 'revision_requested', 'cancelled'] &&
+        data.action in ['submitted', 'approved', 'rejected', 'revision_requested', 'cancelled', 'edited'] &&
         data.comment is string && data.comment.size() <= 600 &&
         data.manpowerRemaining is int &&
         data.manpowerMinRequired is int &&
@@ -335,9 +338,10 @@ service cloud.firestore {
         data.leaveRequestId is int &&
         isValidId(data.ownerUid) &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
-        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100 &&
-        data.fileSize is int && data.fileSize >= 0 && data.fileSize <= 600000 &&
-        data.fileData is string && data.fileData.size() >= 1 && data.fileData.size() <= 700000 &&
+        data.mimeType is string && data.mimeType in ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] &&
+        data.fileSize is int && data.fileSize >= 1 && data.fileSize <= 500000 &&
+        data.fileData is string && data.fileData.size() >= 20 && data.fileData.size() <= 700000 &&
+        data.fileData.matches('^data:(image/(png|jpeg|jpg|webp)|application/pdf);base64,[A-Za-z0-9+/=]+$') &&
         data.uploadedAt is timestamp;
     }
 
@@ -421,6 +425,8 @@ service cloud.firestore {
           isAdmin() || (
             incoming().role == 'staff' &&
             incoming().status == 'active' &&
+            (!('employeeId' in incoming()) || incoming().employeeId == null) &&
+            (!('departmentId' in incoming()) || incoming().departmentId == null) &&
             incoming().canSubmitLeave == true &&
             incoming().canApproveHead == false &&
             incoming().canApproveFinal == false &&
@@ -552,7 +558,13 @@ service cloud.firestore {
         incoming().ownerUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || incoming().status in ['draft', 'pending_head']);
+        (
+          isAdmin() ||
+          ((isReviewer() || canManageStaff()) && incoming().status in ['draft', 'pending_head']) ||
+          (hasAccount() && userAccount().employeeId != null &&
+            incoming().employeeId == userAccount().employeeId &&
+            incoming().status in ['draft', 'pending_head'])
+        );
 
       allow update: if isValidId(requestId) && isActiveMember() &&
         isValidLeaveRequest(incoming()) &&
@@ -613,7 +625,12 @@ service cloud.firestore {
       allow create: if isValidId(approvalId) && isActiveMember() &&
         isValidLeaveApproval(incoming()) &&
         incoming().actedAt == request.time &&
-        (isReviewer() || incoming().ownerUid == request.auth.uid);
+        (
+          isReviewer() ||
+          (incoming().ownerUid == request.auth.uid &&
+            incoming().stepLevel == 0 &&
+            incoming().action in ['submitted', 'cancelled', 'edited'])
+        );
       allow update: if false;
       allow delete: if isValidId(approvalId) && isAdmin();
     }
