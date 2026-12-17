@@ -15,7 +15,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { auth, authFetch, logOut, signInWithGoogle } from './lib/firebase.ts';
+import {
+  auth,
+  authFetch,
+  detectRuntimeMode,
+  logOut,
+  signInWithGoogle,
+  type RuntimeMode,
+} from './lib/firebase.ts';
 import { ROLE_META, type UserRole } from './shared/leaveCalculations.ts';
 import type { BootstrapData } from './types/leave.ts';
 import { ApprovalsView } from './components/ApprovalsView.tsx';
@@ -52,6 +59,8 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard
 export default function App() {
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode | null>(null);
+  const [staticSignedIn, setStaticSignedIn] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -66,6 +75,9 @@ export default function App() {
   const todayIso = '2026-12-16';
 
   useEffect(() => {
+    void detectRuntimeMode().then((mode) => {
+      setRuntimeMode(mode);
+    });
     const unsub = onAuthStateChanged(auth, (user) => {
       setFbUser(user);
       setAuthReady(true);
@@ -73,8 +85,12 @@ export default function App() {
     return () => unsub();
   }, []);
 
+  const isAuthenticated =
+    runtimeMode === 'static' ? staticSignedIn : runtimeMode === 'server' && fbUser !== null;
+
   const loadBootstrap = useCallback(async () => {
-    if (!auth.currentUser) return;
+    if (!runtimeMode) return;
+    if (runtimeMode === 'server' && !auth.currentUser) return;
     setLoadingData(true);
     setDataError(null);
     try {
@@ -87,17 +103,21 @@ export default function App() {
     } finally {
       setLoadingData(false);
     }
-  }, []);
+  }, [runtimeMode]);
 
   useEffect(() => {
-    if (fbUser) {
+    if (isAuthenticated && runtimeMode) {
       void loadBootstrap();
-    } else {
+    } else if (!isAuthenticated) {
       setData(null);
     }
-  }, [fbUser, loadBootstrap]);
+  }, [isAuthenticated, runtimeMode, loadBootstrap]);
 
   const handleSignIn = async () => {
+    if (runtimeMode === 'static') {
+      setStaticSignedIn(true);
+      return;
+    }
     setAuthBusy(true);
     setAuthError(null);
     try {
@@ -107,6 +127,14 @@ export default function App() {
     } finally {
       setAuthBusy(false);
     }
+  };
+
+  const handleSignOut = () => {
+    if (runtimeMode === 'static') {
+      setStaticSignedIn(false);
+      return;
+    }
+    void logOut();
   };
 
   const handleRoleSwitch = async (role: UserRole, employeeId: number | null) => {
@@ -130,7 +158,7 @@ export default function App() {
     }
   };
 
-  if (!authReady) {
+  if (!authReady || !runtimeMode) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
         กำลังตรวจสอบสถานะผู้ใช้งาน...
@@ -138,8 +166,15 @@ export default function App() {
     );
   }
 
-  if (!fbUser) {
-    return <AuthGate onSignIn={handleSignIn} loading={authBusy} error={authError} />;
+  if (!isAuthenticated) {
+    return (
+      <AuthGate
+        onSignIn={handleSignIn}
+        loading={authBusy}
+        error={authError}
+        staticMode={runtimeMode === 'static'}
+      />
+    );
   }
 
   const pendingCount =
@@ -222,13 +257,15 @@ export default function App() {
           <div className="flex items-center justify-between gap-2 pt-1">
             <div className="min-w-0">
               <div className="font-medium text-white truncate">
-                {fbUser.displayName || fbUser.email}
+                {fbUser?.displayName || fbUser?.email || data?.currentUser?.displayName || 'ผู้ดูแลระบบ'}
               </div>
-              <div className="text-[11px] text-slate-400 truncate">{fbUser.email}</div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {fbUser?.email || data?.currentUser?.email || 'surin-eng@surinhosp.go.th'}
+              </div>
             </div>
             <button
               type="button"
-              onClick={() => logOut()}
+              onClick={handleSignOut}
               className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded cursor-pointer"
               title="ออกจากระบบ"
             >
@@ -280,8 +317,10 @@ export default function App() {
               })}
             </nav>
             <div className="p-4 border-t border-white/10 flex items-center justify-between text-xs">
-              <span className="truncate">{fbUser.email}</span>
-              <button type="button" onClick={() => logOut()} className="text-slate-300">
+              <span className="truncate">
+                {fbUser?.email || data?.currentUser?.email || 'surin-eng@surinhosp.go.th'}
+              </span>
+              <button type="button" onClick={handleSignOut} className="text-slate-300">
                 ออกจากระบบ
               </button>
             </div>

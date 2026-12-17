@@ -4,9 +4,10 @@ interface AuthGateProps {
   onSignIn: () => void;
   loading: boolean;
   error: string | null;
+  staticMode?: boolean;
 }
 
-export function AuthGate({ onSignIn, loading, error }: AuthGateProps) {
+export function AuthGate({ onSignIn, loading, error, staticMode = false }: AuthGateProps) {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
       <header className="border-b border-slate-200 bg-white">
@@ -86,8 +87,9 @@ export function AuthGate({ onSignIn, loading, error }: AuthGateProps) {
                 เข้าสู่ระบบด้วยบัญชีผู้ใช้งาน
               </h2>
               <p className="text-sm text-slate-600 leading-relaxed">
-                ยืนยันตัวตนเพื่อเข้าถึงหน้าจอเจ้าหน้าที่ หัวหน้ากลุ่มงาน ผู้มีอำนาจอนุมัติ
-                และผู้ดูแลระบบ พร้อมฐานข้อมูล PostgreSQL จริง
+                {staticMode
+                  ? 'พร้อมใช้งานทันทีในโหมดเว็บแอปพลิเคชันสำหรับบุคลากร 40 ราย พร้อมบันทึกข้อมูลบนเบราว์เซอร์'
+                  : 'ยืนยันตัวตนเพื่อเข้าถึงหน้าจอเจ้าหน้าที่ หัวหน้ากลุ่มงาน ผู้มีอำนาจอนุมัติ และผู้ดูแลระบบ พร้อมฐานข้อมูล PostgreSQL จริง'}
               </p>
 
               {error && (
@@ -104,7 +106,13 @@ export function AuthGate({ onSignIn, loading, error }: AuthGateProps) {
                 disabled={loading}
                 className="w-full py-3 px-4 bg-[#0D9488] hover:bg-[#0F766E] text-white font-medium text-sm rounded-lg transition-colors flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
-                <span>{loading ? 'กำลังเปิดหน้าต่างเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วย Google Account'}</span>
+                <span>
+                  {loading
+                    ? 'กำลังเข้าสู่ระบบ...'
+                    : staticMode
+                      ? 'เข้าใช้งานระบบทันที'
+                      : 'เข้าสู่ระบบด้วย Google Account'}
+                </span>
               </button>
               <p className="text-xs text-slate-500 text-center">
                 บันทึกประวัติการทำรายการและสิทธิการเข้าถึงตามบทบาท (RBAC)
