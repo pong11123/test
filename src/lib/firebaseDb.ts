@@ -1587,17 +1587,66 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       return jsonResponse({ attachment: attSnap.data() });
     }
 
+    const resolvePositionId = async (
+      positionIdInput: unknown,
+      positionTitleInput: unknown,
+      levelNameInput?: unknown,
+    ): Promise<number> => {
+      const cleanTitle =
+        typeof positionTitleInput === 'string' ? positionTitleInput.trim().slice(0, 160) : '';
+      if (!cleanTitle) {
+        const fallbackId = Number(positionIdInput);
+        if (!Number.isFinite(fallbackId) || fallbackId <= 0) {
+          throw new Error('กรุณาระบุตำแหน่งงาน');
+        }
+        return fallbackId;
+      }
+
+      const existingPositions = await listDocs<Position>(
+        'positions',
+        where('id', '>=', 0),
+        limit(200),
+      );
+      const matched = existingPositions.find(
+        (p) => p.titleTh.trim().toLowerCase() === cleanTitle.toLowerCase(),
+      );
+      if (matched) {
+        return matched.id;
+      }
+
+      const posId = nextNumericId();
+      const levelName =
+        typeof levelNameInput === 'string' && levelNameInput.trim()
+          ? levelNameInput.trim().slice(0, 80)
+          : 'ปฏิบัติงาน';
+      const createdPos: Position = {
+        id: posId,
+        titleTh: cleanTitle,
+        levelName,
+        isActive: true,
+      };
+      await setDoc(doc(db, 'positions', String(posId)), createdPos);
+      await appendAuditLog('CREATE_POSITION', 'position', String(posId), `เพิ่มตำแหน่งงานใหม่: ${cleanTitle}`);
+      return posId;
+    };
+
     if (method === 'POST' && urlPath === '/api/employees') {
+      const firstName = String(body.firstName || '').trim().slice(0, 120);
+      const lastName = String(body.lastName || '').trim().slice(0, 120);
+      if (!firstName || !lastName) {
+        return jsonResponse({ error: 'กรุณาระบุชื่อและนามสกุลให้ครบถ้วน' }, 400);
+      }
+      const resolvedPositionId = await resolvePositionId(body.positionId, body.positionTitle);
       const id = nextNumericId();
       const created = {
         id,
-        employeeCode: String(body.employeeCode || '').slice(0, 32),
-        prefix: String(body.prefix || '').slice(0, 40),
-        firstName: String(body.firstName || '').slice(0, 120),
-        lastName: String(body.lastName || '').slice(0, 120),
+        employeeCode: String(body.employeeCode || '').trim().slice(0, 32),
+        prefix: String(body.prefix || '').trim().slice(0, 40),
+        firstName,
+        lastName,
         employmentTypeId: Number(body.employmentTypeId),
         departmentId: Number(body.departmentId),
-        positionId: Number(body.positionId),
+        positionId: resolvedPositionId,
         startDate: String(body.startDate),
         contractEndDate: body.contractEndDate ? String(body.contractEndDate) : null,
         employmentStatus: String(body.employmentStatus || 'active'),
@@ -1651,15 +1700,24 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       const snap = await getDoc(empRef);
       if (!snap.exists()) return jsonResponse({ error: 'ไม่พบข้อมูลบุคลากร' }, 404);
       const prev = snap.data() as Employee;
+      const firstName = String(body.firstName ?? prev.firstName).trim().slice(0, 120);
+      const lastName = String(body.lastName ?? prev.lastName).trim().slice(0, 120);
+      if (!firstName || !lastName) {
+        return jsonResponse({ error: 'กรุณาระบุชื่อและนามสกุลให้ครบถ้วน' }, 400);
+      }
+      const resolvedPositionId = await resolvePositionId(
+        body.positionId ?? prev.positionId,
+        body.positionTitle,
+      );
       const updated = {
         id: empId,
         employeeCode: prev.employeeCode,
-        prefix: String(body.prefix ?? prev.prefix).slice(0, 40),
-        firstName: String(body.firstName ?? prev.firstName).slice(0, 120),
-        lastName: String(body.lastName ?? prev.lastName).slice(0, 120),
+        prefix: String(body.prefix ?? prev.prefix).trim().slice(0, 40),
+        firstName,
+        lastName,
         employmentTypeId: Number(body.employmentTypeId),
         departmentId: Number(body.departmentId),
-        positionId: Number(body.positionId),
+        positionId: resolvedPositionId,
         startDate: String(body.startDate),
         contractEndDate: body.contractEndDate ? String(body.contractEndDate) : null,
         employmentStatus: String(body.employmentStatus || 'active'),
@@ -1746,6 +1804,48 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       await setDoc(deptRef, updated);
       await appendAuditLog('UPDATE_DEPARTMENT', 'department', prev.code, `แก้ไขกลุ่มงานย่อย: ${updated.nameTh}`);
       return jsonResponse({ department: updated });
+    }
+
+    if (method === 'POST' && urlPath === '/api/positions') {
+      const titleTh = String(body.titleTh || '').trim().slice(0, 160);
+      if (!titleTh) return jsonResponse({ error: 'กรุณาระบุชื่อตำแหน่งงาน' }, 400);
+      const levelName = String(body.levelName || 'ปฏิบัติงาน').trim().slice(0, 80);
+      const id = nextNumericId();
+      const created: Position = {
+        id,
+        titleTh,
+        levelName,
+        isActive: body.isActive !== false,
+      };
+      await setDoc(doc(db, 'positions', String(id)), created);
+      await appendAuditLog('CREATE_POSITION', 'position', String(id), `เพิ่มตำแหน่งงาน: ${created.titleTh}`);
+      return jsonResponse({ position: created });
+    }
+
+    const posMatch = urlPath.match(/^\/api\/positions\/(\d+)$/);
+    if (method === 'PUT' && posMatch) {
+      const posId = Number(posMatch[1]);
+      const posRef = doc(db, 'positions', String(posId));
+      const snap = await getDoc(posRef);
+      if (!snap.exists()) return jsonResponse({ error: 'ไม่พบข้อมูลตำแหน่งงาน' }, 404);
+      const prev = snap.data() as Position;
+      const titleTh = String(body.titleTh ?? prev.titleTh).trim().slice(0, 160);
+      if (!titleTh) return jsonResponse({ error: 'กรุณาระบุชื่อตำแหน่งงาน' }, 400);
+      const levelName = String(body.levelName ?? prev.levelName).trim().slice(0, 80);
+      const updated: Position = {
+        id: posId,
+        titleTh,
+        levelName,
+        isActive: body.isActive !== false,
+      };
+      await setDoc(posRef, updated);
+      await appendAuditLog(
+        'UPDATE_POSITION',
+        'position',
+        String(posId),
+        `แก้ไขชื่อตำแหน่งงาน: "${prev.titleTh}" -> "${updated.titleTh}"`,
+      );
+      return jsonResponse({ position: updated });
     }
 
     if (method === 'POST' && urlPath === '/api/policies') {

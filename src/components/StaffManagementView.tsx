@@ -1,8 +1,8 @@
 import { useMemo, useState, type ChangeEvent } from 'react';
-import { CalendarDays, Camera, Edit3, Plus, SlidersHorizontal, Trash2, Users, X } from 'lucide-react';
+import { Briefcase, CalendarDays, Camera, Edit3, Plus, SlidersHorizontal, Trash2, Users, X } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { formatThaiDate } from '../shared/leaveCalculations.ts';
-import type { BootstrapData, Department, Employee } from '../types/leave.ts';
+import type { BootstrapData, Department, Employee, Position } from '../types/leave.ts';
 import { resizeImageFileToDataUrl, StaffAvatar } from './StaffAvatar.tsx';
 
 interface StaffManagementViewProps {
@@ -11,7 +11,7 @@ interface StaffManagementViewProps {
 }
 
 export function StaffManagementView({ data, onRefresh }: StaffManagementViewProps) {
-  const [tab, setTab] = useState<'employees' | 'departments' | 'holidays'>('employees');
+  const [tab, setTab] = useState<'employees' | 'departments' | 'positions' | 'holidays'>('employees');
   const [empTypeFilter, setEmpTypeFilter] = useState<string>('all');
   const [deptFilter, setDeptFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -30,6 +30,7 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
     employmentTypeId: data.employmentTypes[0]?.id ?? 1,
     departmentId: data.departments[0]?.id ?? 1,
     positionId: data.positions[0]?.id ?? 1,
+    positionTitle: data.positions[0]?.titleTh ?? '',
     startDate: '2026-01-01',
     contractEndDate: '',
     employmentStatus: 'active',
@@ -53,6 +54,14 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
     minStaffRequired: 2,
   });
 
+  // Position Modal
+  const [posModalOpen, setPosModalOpen] = useState(false);
+  const [editingPos, setEditingPos] = useState<Position | null>(null);
+  const [posForm, setPosForm] = useState({
+    titleTh: '',
+    levelName: 'ปฏิบัติงาน',
+  });
+
   // Holiday form
   const [holidayDate, setHolidayDate] = useState('2027-05-01');
   const [holidayName, setHolidayName] = useState('');
@@ -72,6 +81,7 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
 
   const openNewEmp = () => {
     setEditingEmp(null);
+    const defaultPos = data.positions[0];
     setEmpForm({
       employeeCode: `SRH-ENG-${String(data.employees.length + 1).padStart(3, '0')}`,
       prefix: 'นาย',
@@ -81,7 +91,8 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
       phone: '',
       employmentTypeId: data.employmentTypes[0]?.id ?? 1,
       departmentId: data.departments[0]?.id ?? 1,
-      positionId: data.positions[0]?.id ?? 1,
+      positionId: defaultPos?.id ?? 1,
+      positionTitle: defaultPos?.titleTh ?? '',
       startDate: '2026-10-01',
       contractEndDate: '',
       employmentStatus: 'active',
@@ -92,6 +103,7 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
 
   const openEditEmp = (emp: Employee) => {
     setEditingEmp(emp);
+    const currentPos = data.positions.find((p) => p.id === emp.positionId);
     setEmpForm({
       employeeCode: emp.employeeCode,
       prefix: emp.prefix,
@@ -102,6 +114,7 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
       employmentTypeId: emp.employmentTypeId,
       departmentId: emp.departmentId,
       positionId: emp.positionId,
+      positionTitle: currentPos?.titleTh ?? '',
       startDate: emp.startDate,
       contractEndDate: emp.contractEndDate || '',
       employmentStatus: emp.employmentStatus,
@@ -140,6 +153,10 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
   };
 
   const saveEmployee = async () => {
+    if (!empForm.positionTitle.trim()) {
+      setMsg({ type: 'err', text: 'กรุณาระบุชื่อตำแหน่งงาน' });
+      return;
+    }
     try {
       const url = editingEmp ? `/api/employees/${editingEmp.id}` : '/api/employees';
       const method = editingEmp ? 'PUT' : 'POST';
@@ -148,6 +165,32 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
       if (!res.ok) throw new Error(json.error || 'บันทึกไม่สำเร็จ');
       setEmpModalOpen(false);
       setMsg({ type: 'ok', text: 'บันทึกข้อมูลบุคลากรเรียบร้อยแล้ว' });
+      await onRefresh();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    }
+  };
+
+  const savePosition = async () => {
+    if (!posForm.titleTh.trim()) {
+      setMsg({ type: 'err', text: 'กรุณาระบุชื่อตำแหน่งงาน' });
+      return;
+    }
+    try {
+      const url = editingPos ? `/api/positions/${editingPos.id}` : '/api/positions';
+      const method = editingPos ? 'PUT' : 'POST';
+      const res = await authFetch(url, {
+        method,
+        body: JSON.stringify({
+          titleTh: posForm.titleTh.trim(),
+          levelName: posForm.levelName.trim() || 'ปฏิบัติงาน',
+          isActive: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'บันทึกตำแหน่งงานไม่สำเร็จ');
+      setPosModalOpen(false);
+      setMsg({ type: 'ok', text: 'บันทึกข้อมูลตำแหน่งงานเรียบร้อยแล้ว' });
       await onRefresh();
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
@@ -242,7 +285,7 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
           <h1 className="text-2xl font-bold text-slate-900 mt-0.5">จัดการบุคลากรและโครงสร้างหน่วยงาน</h1>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
           <button
             type="button"
             onClick={() => setTab('employees')}
@@ -260,6 +303,15 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
             }`}
           >
             กลุ่มงานย่อย ({data.departments.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('positions')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+              tab === 'positions' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            ตำแหน่งงาน ({data.positions.length})
           </button>
           <button
             type="button"
@@ -509,6 +561,76 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
         </div>
       )}
 
+      {tab === 'positions' && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-4">
+            <div className="flex items-center gap-2.5 text-xs text-slate-600">
+              <Briefcase className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>
+                แก้ไขชื่อตำแหน่งงานหลักเพื่ออัปเดตให้บุคลากรทุกท่านที่สังกัดตำแหน่งนั้น หรือเพิ่มตำแหน่งใหม่ในระบบ
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingPos(null);
+                setPosForm({ titleTh: '', levelName: 'ปฏิบัติงาน' });
+                setPosModalOpen(true);
+              }}
+              className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
+            >
+              <Plus className="w-4 h-4" />
+              <span>เพิ่มตำแหน่งงาน</span>
+            </button>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                <tr>
+                  <th className="text-left font-medium px-4 py-3">ชื่อตำแหน่ง</th>
+                  <th className="text-left font-medium px-4 py-3">ระดับ / สายงาน</th>
+                  <th className="text-right font-medium px-4 py-3">จำนวนบุคลากร</th>
+                  <th className="text-right font-medium px-4 py-3">จัดการ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.positions.map((pos) => {
+                  const staffCount = data.employees.filter(
+                    (e) => e.positionId === pos.id && e.employmentStatus === 'active',
+                  ).length;
+                  return (
+                    <tr key={pos.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-medium text-slate-900">{pos.titleTh}</td>
+                      <td className="px-4 py-3 text-xs text-slate-600">{pos.levelName || '-'}</td>
+                      <td className="px-4 py-3 text-right font-mono-num text-xs text-slate-700">
+                        {staffCount} คน
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPos(pos);
+                            setPosForm({
+                              titleTh: pos.titleTh,
+                              levelName: pos.levelName || 'ปฏิบัติงาน',
+                            });
+                            setPosModalOpen(true);
+                          }}
+                          className="px-2.5 py-1 text-xs text-teal-700 hover:bg-teal-50 rounded inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>แก้ไข</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {tab === 'holidays' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -584,7 +706,7 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
       {/* Modal: Employee Create / Edit */}
       {empModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-6 space-y-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h2 className="text-base font-bold text-slate-900">
                 {editingEmp ? 'แก้ไขข้อมูลบุคลากร' : 'เพิ่มบุคลากรใหม่'}
@@ -710,19 +832,56 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
                   ))}
                 </select>
               </div>
-              <div className="col-span-2">
-                <label className="block text-xs text-slate-600 mb-1">ตำแหน่ง</label>
-                <select
-                  value={empForm.positionId}
-                  onChange={(e) => setEmpForm({ ...empForm, positionId: Number(e.target.value) })}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white"
-                >
-                  {data.positions.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.titleTh}
-                    </option>
-                  ))}
-                </select>
+              <div className="col-span-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs text-slate-600">ตำแหน่ง</label>
+                  <span className="text-[11px] text-slate-400">
+                    เลือกจากรายการหรือพิมพ์แก้ไขชื่อตำแหน่งได้
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={
+                      data.positions.some(
+                        (p) => p.titleTh.trim() === empForm.positionTitle.trim(),
+                      )
+                        ? String(
+                            data.positions.find(
+                              (p) => p.titleTh.trim() === empForm.positionTitle.trim(),
+                            )?.id,
+                          )
+                        : '__custom__'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') return;
+                      const selected = data.positions.find((p) => p.id === Number(e.target.value));
+                      if (selected) {
+                        setEmpForm((prev) => ({
+                          ...prev,
+                          positionId: selected.id,
+                          positionTitle: selected.titleTh,
+                        }));
+                      }
+                    }}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-sm"
+                  >
+                    {data.positions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.titleTh}
+                      </option>
+                    ))}
+                    {!data.positions.some(
+                      (p) => p.titleTh.trim() === empForm.positionTitle.trim(),
+                    ) && <option value="__custom__">+ กำหนดตำแหน่งใหม่</option>}
+                  </select>
+                  <input
+                    type="text"
+                    value={empForm.positionTitle}
+                    onChange={(e) => setEmpForm({ ...empForm, positionTitle: e.target.value })}
+                    placeholder="พิมพ์แก้ไขหรือระบุตำแหน่งใหม่..."
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block text-xs text-slate-600 mb-1">วันที่เริ่มจ้าง</label>
@@ -925,6 +1084,64 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
                 className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-lg cursor-pointer"
               >
                 บันทึกกลุ่มงาน
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Position Create / Edit */}
+      {posModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h2 className="text-base font-bold text-slate-900">
+                {editingPos ? 'แก้ไขชื่อตำแหน่งงาน' : 'เพิ่มตำแหน่งงานใหม่'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPosModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">ชื่อตำแหน่ง</label>
+                <input
+                  type="text"
+                  value={posForm.titleTh}
+                  onChange={(e) => setPosForm({ ...posForm, titleTh: e.target.value })}
+                  placeholder="เช่น นายช่างเทคนิค, วิศวกรชีวการแพทย์..."
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">ระดับ / สายงาน</label>
+                <input
+                  type="text"
+                  value={posForm.levelName}
+                  onChange={(e) => setPosForm({ ...posForm, levelName: e.target.value })}
+                  placeholder="เช่น ปฏิบัติงาน, ชำนาญงาน, ปฏิบัติการ, หัวหน้างาน"
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setPosModalOpen(false)}
+                className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={savePosition}
+                className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-lg cursor-pointer"
+              >
+                บันทึกตำแหน่งงาน
               </button>
             </div>
           </div>
