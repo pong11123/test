@@ -1894,18 +1894,21 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       if (!deptSnap.exists()) return jsonResponse({ error: 'ไม่พบกลุ่มงานย่อย' }, 404);
       const dept = deptSnap.data() as Department;
 
-      const [empSnaps, accSnaps] = await Promise.all([
-        getDocs(query(collection(db, 'employees'), where('departmentId', '==', deptId), limit(500))),
+      const [allEmpSnaps, accSnaps] = await Promise.all([
+        getDocs(query(collection(db, 'employees'), where('id', '>=', 0), limit(500))),
         getDocs(query(collection(db, 'userAccounts'), where('departmentId', '==', deptId), limit(100))),
       ]);
+      const affectedEmpDocs = allEmpSnaps.docs.filter(
+        (d) => Number(d.data().departmentId) === deptId,
+      );
 
       let targetDeptId: number | null = null;
-      if (empSnaps.size > 0) {
+      if (affectedEmpDocs.length > 0) {
         const reassignToId = Number(body?.reassignToId);
         if (!Number.isFinite(reassignToId) || reassignToId <= 0 || reassignToId === deptId) {
           return jsonResponse(
             {
-              error: `มีบุคลากรสังกัดอยู่ในกลุ่มงาน "${dept.nameTh}" จำนวน ${empSnaps.size} คน กรุณาเลือกกลุ่มงานปลายทางก่อนลบ`,
+              error: `มีบุคลากรสังกัดอยู่ในกลุ่มงาน "${dept.nameTh}" จำนวน ${affectedEmpDocs.length} คน กรุณาเลือกกลุ่มงานปลายทางก่อนลบ`,
             },
             400,
           );
@@ -1918,7 +1921,7 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       }
 
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
-      for (const empDoc of empSnaps.docs) {
+      for (const empDoc of affectedEmpDocs) {
         if (targetDeptId !== null) {
           ops.push((b) => b.update(empDoc.ref, { departmentId: targetDeptId }));
         }
@@ -1939,7 +1942,7 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         'department',
         dept.code,
         `ลบกลุ่มงานย่อย: ${dept.nameTh}` +
-          (targetDeptId !== null ? ` (ย้ายบุคลากร ${empSnaps.size} คนไปยังกลุ่มงาน ID ${targetDeptId})` : ''),
+          (targetDeptId !== null ? ` (ย้ายบุคลากร ${affectedEmpDocs.length} คนไปยังกลุ่มงาน ID ${targetDeptId})` : ''),
       );
       return jsonResponse({ ok: true });
     }
@@ -2004,17 +2007,20 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       if (!posSnap.exists()) return jsonResponse({ error: 'ไม่พบข้อมูลตำแหน่งงาน' }, 404);
       const pos = posSnap.data() as Position;
 
-      const empSnaps = await getDocs(
-        query(collection(db, 'employees'), where('positionId', '==', posId), limit(500)),
+      const allEmpSnaps = await getDocs(
+        query(collection(db, 'employees'), where('id', '>=', 0), limit(500)),
+      );
+      const affectedEmpDocs = allEmpSnaps.docs.filter(
+        (d) => Number(d.data().positionId) === posId,
       );
 
       let targetPosId: number | null = null;
-      if (empSnaps.size > 0) {
+      if (affectedEmpDocs.length > 0) {
         const reassignToId = Number(body?.reassignToId);
         if (!Number.isFinite(reassignToId) || reassignToId <= 0 || reassignToId === posId) {
           return jsonResponse(
             {
-              error: `มีบุคลากรใช้งานตำแหน่ง "${pos.titleTh}" จำนวน ${empSnaps.size} คน กรุณาเลือกตำแหน่งปลายทางก่อนลบ`,
+              error: `มีบุคลากรใช้งานตำแหน่ง "${pos.titleTh}" จำนวน ${affectedEmpDocs.length} คน กรุณาเลือกตำแหน่งปลายทางก่อนลบ`,
             },
             400,
           );
@@ -2027,7 +2033,7 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       }
 
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
-      for (const empDoc of empSnaps.docs) {
+      for (const empDoc of affectedEmpDocs) {
         if (targetPosId !== null) {
           ops.push((b) => b.update(empDoc.ref, { positionId: targetPosId }));
         }
@@ -2040,7 +2046,7 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         'position',
         String(posId),
         `ลบตำแหน่งงาน: ${pos.titleTh}` +
-          (targetPosId !== null ? ` (ย้ายบุคลากร ${empSnaps.size} คนไปยังตำแหน่ง ID ${targetPosId})` : ''),
+          (targetPosId !== null ? ` (ย้ายบุคลากร ${affectedEmpDocs.length} คนไปยังตำแหน่ง ID ${targetPosId})` : ''),
       );
       return jsonResponse({ ok: true });
     }
