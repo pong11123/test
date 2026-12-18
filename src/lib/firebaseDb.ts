@@ -1733,6 +1733,72 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       return jsonResponse({ employee: updated });
     }
 
+    if (method === 'DELETE' && empMatch) {
+      const empId = Number(empMatch[1]);
+      const callerSnap = await getDoc(doc(db, 'userAccounts', fbUser.uid));
+      const caller = callerSnap.exists() ? callerSnap.data() : null;
+      const isAdminCaller =
+        isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) || caller?.role === 'admin';
+      if (!isAdminCaller) {
+        return jsonResponse(
+          { error: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถลบเจ้าหน้าที่ออกจากระบบได้' },
+          403,
+        );
+      }
+
+      const empRef = doc(db, 'employees', String(empId));
+      const empSnap = await getDoc(empRef);
+      if (!empSnap.exists()) return jsonResponse({ error: 'ไม่พบข้อมูลบุคลากร' }, 404);
+      const emp = empSnap.data() as Employee;
+
+      const [balSnaps, reqSnaps, apSnaps, notifSnaps, accSnaps] = await Promise.all([
+        getDocs(query(collection(db, 'leaveBalances'), where('employeeId', '==', empId), limit(200))),
+        getDocs(query(collection(db, 'leaveRequests'), where('employeeId', '==', empId), limit(500))),
+        getDocs(query(collection(db, 'leaveApprovals'), where('employeeId', '==', empId), limit(500))),
+        getDocs(query(collection(db, 'notifications'), where('targetEmployeeId', '==', empId), limit(200))),
+        getDocs(query(collection(db, 'userAccounts'), where('employeeId', '==', empId), limit(20))),
+      ]);
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
+        (b) => b.delete(empRef),
+        (b) => b.delete(doc(db, 'employeeContacts', String(empId))),
+      ];
+
+      for (const d of balSnaps.docs) ops.push((b) => b.delete(d.ref));
+      for (const d of apSnaps.docs) ops.push((b) => b.delete(d.ref));
+      for (const d of notifSnaps.docs) ops.push((b) => b.delete(d.ref));
+
+      for (const reqDoc of reqSnaps.docs) {
+        ops.push((b) => b.delete(reqDoc.ref));
+        const reqId = Number(reqDoc.data().id ?? reqDoc.id);
+        if (Number.isFinite(reqId) && reqId > 0) {
+          const attSnaps = await getDocs(
+            query(collection(db, 'leaveAttachments'), where('leaveRequestId', '==', reqId), limit(50)),
+          );
+          for (const att of attSnaps.docs) ops.push((b) => b.delete(att.ref));
+        }
+      }
+
+      for (const accDoc of accSnaps.docs) {
+        ops.push((b) =>
+          b.update(accDoc.ref, {
+            employeeId: null,
+            departmentId: null,
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      await commitInBatches(ops);
+      await appendAuditLog(
+        'DELETE_EMPLOYEE',
+        'employee',
+        emp.employeeCode,
+        `ลบเจ้าหน้าที่ ${emp.prefix}${emp.firstName} ${emp.lastName} (${emp.employeeCode}) ออกจากระบบ`,
+      );
+      return jsonResponse({ ok: true });
+    }
+
     if (method === 'POST' && urlPath === '/api/leave-balances/adjust') {
       const reason = String(body.reason || '').trim().slice(0, 300);
       if (!reason) return jsonResponse({ error: 'กรุณาระบุเหตุผลการปรับยอดสิทธิวันลา' }, 400);
@@ -1772,11 +1838,13 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
     }
 
     if (method === 'POST' && urlPath === '/api/departments') {
+      const nameTh = String(body.nameTh || '').trim().slice(0, 160);
+      if (!nameTh) return jsonResponse({ error: 'กรุณาระบุชื่อกลุ่มงานย่อย' }, 400);
       const id = nextNumericId();
       const created = {
         id,
-        code: String(body.code || `DEPT-${id}`).slice(0, 32),
-        nameTh: String(body.nameTh || '').slice(0, 160),
+        code: String(body.code || `DEPT-${id}`).trim().slice(0, 32),
+        nameTh,
         description: String(body.description || '').slice(0, 500),
         minStaffRequired: Number(body.minStaffRequired) || 1,
         isActive: true,
@@ -1793,10 +1861,12 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       const snap = await getDoc(deptRef);
       if (!snap.exists()) return jsonResponse({ error: 'ไม่พบกลุ่มงาน' }, 404);
       const prev = snap.data() as Department;
+      const nameTh = String(body.nameTh ?? prev.nameTh).trim().slice(0, 160);
+      if (!nameTh) return jsonResponse({ error: 'กรุณาระบุชื่อกลุ่มงานย่อย' }, 400);
       const updated = {
         id: deptId,
         code: prev.code,
-        nameTh: String(body.nameTh).slice(0, 160),
+        nameTh,
         description: String(body.description || '').slice(0, 500),
         minStaffRequired: Number(body.minStaffRequired) || 1,
         isActive: body.isActive !== false,
@@ -1804,6 +1874,74 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       await setDoc(deptRef, updated);
       await appendAuditLog('UPDATE_DEPARTMENT', 'department', prev.code, `แก้ไขกลุ่มงานย่อย: ${updated.nameTh}`);
       return jsonResponse({ department: updated });
+    }
+
+    if (method === 'DELETE' && deptMatch) {
+      const deptId = Number(deptMatch[1]);
+      const callerSnap = await getDoc(doc(db, 'userAccounts', fbUser.uid));
+      const caller = callerSnap.exists() ? callerSnap.data() : null;
+      const isAdminCaller =
+        isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) || caller?.role === 'admin';
+      if (!isAdminCaller) {
+        return jsonResponse(
+          { error: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถลบกลุ่มงานย่อยได้' },
+          403,
+        );
+      }
+
+      const deptRef = doc(db, 'departments', String(deptId));
+      const deptSnap = await getDoc(deptRef);
+      if (!deptSnap.exists()) return jsonResponse({ error: 'ไม่พบกลุ่มงานย่อย' }, 404);
+      const dept = deptSnap.data() as Department;
+
+      const [empSnaps, accSnaps] = await Promise.all([
+        getDocs(query(collection(db, 'employees'), where('departmentId', '==', deptId), limit(500))),
+        getDocs(query(collection(db, 'userAccounts'), where('departmentId', '==', deptId), limit(100))),
+      ]);
+
+      let targetDeptId: number | null = null;
+      if (empSnaps.size > 0) {
+        const reassignToId = Number(body?.reassignToId);
+        if (!Number.isFinite(reassignToId) || reassignToId <= 0 || reassignToId === deptId) {
+          return jsonResponse(
+            {
+              error: `มีบุคลากรสังกัดอยู่ในกลุ่มงาน "${dept.nameTh}" จำนวน ${empSnaps.size} คน กรุณาเลือกกลุ่มงานปลายทางก่อนลบ`,
+            },
+            400,
+          );
+        }
+        const targetSnap = await getDoc(doc(db, 'departments', String(reassignToId)));
+        if (!targetSnap.exists()) {
+          return jsonResponse({ error: 'ไม่พบกลุ่มงานปลายทางที่ต้องการย้ายบุคลากร' }, 400);
+        }
+        targetDeptId = reassignToId;
+      }
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      for (const empDoc of empSnaps.docs) {
+        if (targetDeptId !== null) {
+          ops.push((b) => b.update(empDoc.ref, { departmentId: targetDeptId }));
+        }
+      }
+      for (const accDoc of accSnaps.docs) {
+        ops.push((b) =>
+          b.update(accDoc.ref, {
+            departmentId: targetDeptId,
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+      ops.push((b) => b.delete(deptRef));
+
+      await commitInBatches(ops);
+      await appendAuditLog(
+        'DELETE_DEPARTMENT',
+        'department',
+        dept.code,
+        `ลบกลุ่มงานย่อย: ${dept.nameTh}` +
+          (targetDeptId !== null ? ` (ย้ายบุคลากร ${empSnaps.size} คนไปยังกลุ่มงาน ID ${targetDeptId})` : ''),
+      );
+      return jsonResponse({ ok: true });
     }
 
     if (method === 'POST' && urlPath === '/api/positions') {
@@ -1846,6 +1984,65 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         `แก้ไขชื่อตำแหน่งงาน: "${prev.titleTh}" -> "${updated.titleTh}"`,
       );
       return jsonResponse({ position: updated });
+    }
+
+    if (method === 'DELETE' && posMatch) {
+      const posId = Number(posMatch[1]);
+      const callerSnap = await getDoc(doc(db, 'userAccounts', fbUser.uid));
+      const caller = callerSnap.exists() ? callerSnap.data() : null;
+      const isAdminCaller =
+        isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) || caller?.role === 'admin';
+      if (!isAdminCaller) {
+        return jsonResponse(
+          { error: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถลบตำแหน่งงานได้' },
+          403,
+        );
+      }
+
+      const posRef = doc(db, 'positions', String(posId));
+      const posSnap = await getDoc(posRef);
+      if (!posSnap.exists()) return jsonResponse({ error: 'ไม่พบข้อมูลตำแหน่งงาน' }, 404);
+      const pos = posSnap.data() as Position;
+
+      const empSnaps = await getDocs(
+        query(collection(db, 'employees'), where('positionId', '==', posId), limit(500)),
+      );
+
+      let targetPosId: number | null = null;
+      if (empSnaps.size > 0) {
+        const reassignToId = Number(body?.reassignToId);
+        if (!Number.isFinite(reassignToId) || reassignToId <= 0 || reassignToId === posId) {
+          return jsonResponse(
+            {
+              error: `มีบุคลากรใช้งานตำแหน่ง "${pos.titleTh}" จำนวน ${empSnaps.size} คน กรุณาเลือกตำแหน่งปลายทางก่อนลบ`,
+            },
+            400,
+          );
+        }
+        const targetSnap = await getDoc(doc(db, 'positions', String(reassignToId)));
+        if (!targetSnap.exists()) {
+          return jsonResponse({ error: 'ไม่พบตำแหน่งปลายทางที่ต้องการย้ายบุคลากร' }, 400);
+        }
+        targetPosId = reassignToId;
+      }
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      for (const empDoc of empSnaps.docs) {
+        if (targetPosId !== null) {
+          ops.push((b) => b.update(empDoc.ref, { positionId: targetPosId }));
+        }
+      }
+      ops.push((b) => b.delete(posRef));
+
+      await commitInBatches(ops);
+      await appendAuditLog(
+        'DELETE_POSITION',
+        'position',
+        String(posId),
+        `ลบตำแหน่งงาน: ${pos.titleTh}` +
+          (targetPosId !== null ? ` (ย้ายบุคลากร ${empSnaps.size} คนไปยังตำแหน่ง ID ${targetPosId})` : ''),
+      );
+      return jsonResponse({ ok: true });
     }
 
     if (method === 'POST' && urlPath === '/api/policies') {

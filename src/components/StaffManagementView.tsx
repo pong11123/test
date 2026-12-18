@@ -11,6 +11,7 @@ interface StaffManagementViewProps {
 }
 
 export function StaffManagementView({ data, onRefresh }: StaffManagementViewProps) {
+  const isAdmin = data.currentUser?.role === 'admin';
   const [tab, setTab] = useState<'employees' | 'departments' | 'positions' | 'holidays'>('employees');
   const [empTypeFilter, setEmpTypeFilter] = useState<string>('all');
   const [deptFilter, setDeptFilter] = useState<string>('all');
@@ -20,6 +21,8 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
   // Employee Modal
   const [empModalOpen, setEmpModalOpen] = useState(false);
   const [editingEmp, setEditingEmp] = useState<Employee | null>(null);
+  const [deletingEmp, setDeletingEmp] = useState<Employee | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
   const [empForm, setEmpForm] = useState({
     employeeCode: '',
     prefix: 'นาย',
@@ -47,6 +50,9 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
   // Department Modal
   const [deptModalOpen, setDeptModalOpen] = useState(false);
   const [editingDept, setEditingDept] = useState<Department | null>(null);
+  const [deletingDept, setDeletingDept] = useState<Department | null>(null);
+  const [reassignDeptId, setReassignDeptId] = useState<number>(0);
+  const [deletingDeptBusy, setDeletingDeptBusy] = useState(false);
   const [deptForm, setDeptForm] = useState({
     code: '',
     nameTh: '',
@@ -57,6 +63,9 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
   // Position Modal
   const [posModalOpen, setPosModalOpen] = useState(false);
   const [editingPos, setEditingPos] = useState<Position | null>(null);
+  const [deletingPos, setDeletingPos] = useState<Position | null>(null);
+  const [reassignPosId, setReassignPosId] = useState<number>(0);
+  const [deletingPosBusy, setDeletingPosBusy] = useState(false);
   const [posForm, setPosForm] = useState({
     titleTh: '',
     levelName: 'ปฏิบัติงาน',
@@ -171,6 +180,25 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
     }
   };
 
+  const confirmDeleteEmployee = async () => {
+    if (!deletingEmp) return;
+    setDeletingBusy(true);
+    try {
+      const res = await authFetch(`/api/employees/${deletingEmp.id}`, { method: 'DELETE' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'ลบข้อมูลเจ้าหน้าที่ไม่สำเร็จ');
+      const deletedName = `${deletingEmp.prefix}${deletingEmp.firstName} ${deletingEmp.lastName}`;
+      setDeletingEmp(null);
+      setEmpModalOpen(false);
+      setMsg({ type: 'ok', text: `ลบข้อมูลเจ้าหน้าที่ "${deletedName}" ออกจากระบบเรียบร้อยแล้ว` });
+      await onRefresh();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการลบเจ้าหน้าที่' });
+    } finally {
+      setDeletingBusy(false);
+    }
+  };
+
   const savePosition = async () => {
     if (!posForm.titleTh.trim()) {
       setMsg({ type: 'err', text: 'กรุณาระบุชื่อตำแหน่งงาน' });
@@ -234,6 +262,10 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
   };
 
   const saveDept = async () => {
+    if (!deptForm.nameTh.trim()) {
+      setMsg({ type: 'err', text: 'กรุณาระบุชื่อกลุ่มงานย่อย' });
+      return;
+    }
     try {
       const url = editingDept ? `/api/departments/${editingDept.id}` : '/api/departments';
       const method = editingDept ? 'PUT' : 'POST';
@@ -245,6 +277,64 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
       await onRefresh();
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    }
+  };
+
+  const openDeleteDept = (dept: Department) => {
+    const firstOther = data.departments.find((d) => d.id !== dept.id);
+    setReassignDeptId(firstOther?.id ?? 0);
+    setDeletingDept(dept);
+  };
+
+  const confirmDeleteDept = async () => {
+    if (!deletingDept) return;
+    setDeletingDeptBusy(true);
+    try {
+      const assignedCount = data.employees.filter((e) => e.departmentId === deletingDept.id).length;
+      const res = await authFetch(`/api/departments/${deletingDept.id}`, {
+        method: 'DELETE',
+        body: JSON.stringify(assignedCount > 0 ? { reassignToId: reassignDeptId } : {}),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'ลบกลุ่มงานย่อยไม่สำเร็จ');
+      const name = deletingDept.nameTh;
+      setDeletingDept(null);
+      setDeptModalOpen(false);
+      setMsg({ type: 'ok', text: `ลบกลุ่มงานย่อย "${name}" เรียบร้อยแล้ว` });
+      await onRefresh();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการลบกลุ่มงานย่อย' });
+    } finally {
+      setDeletingDeptBusy(false);
+    }
+  };
+
+  const openDeletePos = (pos: Position) => {
+    const firstOther = data.positions.find((p) => p.id !== pos.id);
+    setReassignPosId(firstOther?.id ?? 0);
+    setDeletingPos(pos);
+  };
+
+  const confirmDeletePos = async () => {
+    if (!deletingPos) return;
+    setDeletingPosBusy(true);
+    try {
+      const assignedCount = data.employees.filter((e) => e.positionId === deletingPos.id).length;
+      const res = await authFetch(`/api/positions/${deletingPos.id}`, {
+        method: 'DELETE',
+        body: JSON.stringify(assignedCount > 0 ? { reassignToId: reassignPosId } : {}),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'ลบตำแหน่งงานไม่สำเร็จ');
+      const title = deletingPos.titleTh;
+      setDeletingPos(null);
+      setPosModalOpen(false);
+      setMsg({ type: 'ok', text: `ลบตำแหน่งงาน "${title}" เรียบร้อยแล้ว` });
+      await onRefresh();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการลบตำแหน่งงาน' });
+    } finally {
+      setDeletingPosBusy(false);
     }
   };
 
@@ -478,6 +568,17 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>แก้ไข</span>
                           </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setDeletingEmp(emp)}
+                              className="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded inline-flex items-center gap-1 cursor-pointer"
+                              title="ลบเจ้าหน้าที่ออกจากระบบ"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>ลบ</span>
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -523,23 +624,35 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
                   <div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-mono-num text-slate-400">{dept.code}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingDept(dept);
-                          setDeptForm({
-                            code: dept.code,
-                            nameTh: dept.nameTh,
-                            description: dept.description,
-                            minStaffRequired: dept.minStaffRequired,
-                          });
-                          setDeptModalOpen(true);
-                        }}
-                        className="text-xs text-teal-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>แก้ไข</span>
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDept(dept);
+                            setDeptForm({
+                              code: dept.code,
+                              nameTh: dept.nameTh,
+                              description: dept.description,
+                              minStaffRequired: dept.minStaffRequired,
+                            });
+                            setDeptModalOpen(true);
+                          }}
+                          className="text-xs text-teal-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>แก้ไข</span>
+                        </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => openDeleteDept(dept)}
+                            className="text-xs text-red-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>ลบ</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <h3 className="text-base font-semibold text-slate-900 mt-1">{dept.nameTh}</h3>
                     <p className="text-xs text-slate-500 mt-1">{dept.description}</p>
@@ -605,7 +718,7 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
                       <td className="px-4 py-3 text-right font-mono-num text-xs text-slate-700">
                         {staffCount} คน
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
                         <button
                           type="button"
                           onClick={() => {
@@ -621,6 +734,16 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
                           <Edit3 className="w-3.5 h-3.5" />
                           <span>แก้ไข</span>
                         </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => openDeletePos(pos)}
+                            className="px-2.5 py-1 text-xs text-red-600 hover:bg-red-50 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>ลบ</span>
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -902,21 +1025,35 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => setEmpModalOpen(false)}
-                className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
-              >
-                ยกเลิก
-              </button>
-              <button
-                type="button"
-                onClick={saveEmployee}
-                className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-lg cursor-pointer"
-              >
-                บันทึกข้อมูล
-              </button>
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200">
+              <div>
+                {editingEmp && isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setDeletingEmp(editingEmp)}
+                    className="px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 border border-red-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>ลบเจ้าหน้าที่</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEmpModalOpen(false)}
+                  className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={saveEmployee}
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-lg cursor-pointer"
+                >
+                  บันทึกข้อมูล
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1070,21 +1207,35 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => setDeptModalOpen(false)}
-                className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
-              >
-                ยกเลิก
-              </button>
-              <button
-                type="button"
-                onClick={saveDept}
-                className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-lg cursor-pointer"
-              >
-                บันทึกกลุ่มงาน
-              </button>
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200">
+              <div>
+                {editingDept && isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => openDeleteDept(editingDept)}
+                    className="px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 border border-red-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>ลบกลุ่มงาน</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeptModalOpen(false)}
+                  className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={saveDept}
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-lg cursor-pointer"
+                >
+                  บันทึกกลุ่มงาน
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1128,22 +1279,247 @@ export function StaffManagementView({ data, onRefresh }: StaffManagementViewProp
                 />
               </div>
             </div>
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200">
+              <div>
+                {editingPos && isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => openDeletePos(editingPos)}
+                    className="px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 border border-red-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>ลบตำแหน่ง</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPosModalOpen(false)}
+                  className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={savePosition}
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-lg cursor-pointer"
+                >
+                  บันทึกตำแหน่งงาน
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirm Delete Employee */}
+      {deletingEmp && (
+        <div className="fixed inset-0 z-[60] bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h2 className="text-base font-bold text-red-700">ยืนยันการลบเจ้าหน้าที่</h2>
+              <button
+                type="button"
+                onClick={() => !deletingBusy && setDeletingEmp(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-3 text-sm text-slate-700">
+              <p>
+                คุณต้องการลบเจ้าหน้าที่{' '}
+                <span className="font-semibold text-slate-900">
+                  {deletingEmp.prefix}
+                  {deletingEmp.firstName} {deletingEmp.lastName}
+                </span>{' '}
+                (รหัส <span className="font-mono-num">{deletingEmp.employeeCode}</span>) ออกจากระบบใช่หรือไม่?
+              </p>
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 space-y-1">
+                <p className="font-medium">ข้อมูลที่จะถูกลบถาวร:</p>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li>ข้อมูลทะเบียนประวัติและช่องทางติดต่อของเจ้าหน้าที่</li>
+                  <li>
+                    สิทธิวันลาและรายการใบลาที่เกี่ยวข้อง (
+                    {data.leaveRequests.filter((r) => r.employeeId === deletingEmp.id).length} รายการ)
+                  </li>
+                  <li>หากมีบัญชีผู้ใช้งานผูกอยู่ ระบบจะยกเลิกการผูกให้โดยอัตโนมัติ</li>
+                </ul>
+              </div>
+            </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
               <button
                 type="button"
-                onClick={() => setPosModalOpen(false)}
-                className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+                disabled={deletingBusy}
+                onClick={() => setDeletingEmp(null)}
+                className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer disabled:opacity-50"
               >
                 ยกเลิก
               </button>
               <button
                 type="button"
-                onClick={savePosition}
-                className="px-4 py-2 text-xs font-medium text-white bg-[#0D9488] rounded-lg cursor-pointer"
+                disabled={deletingBusy}
+                onClick={confirmDeleteEmployee}
+                className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50"
               >
-                บันทึกตำแหน่งงาน
+                {deletingBusy ? 'กำลังลบ...' : 'ยืนยันลบเจ้าหน้าที่'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirm Delete Department */}
+      {deletingDept && (
+        <div className="fixed inset-0 z-[60] bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h2 className="text-base font-bold text-red-700">ยืนยันการลบกลุ่มงานย่อย</h2>
+              <button
+                type="button"
+                onClick={() => !deletingDeptBusy && setDeletingDept(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {(() => {
+              const assignedCount = data.employees.filter(
+                (e) => e.departmentId === deletingDept.id,
+              ).length;
+              const otherDepts = data.departments.filter((d) => d.id !== deletingDept.id);
+              const blockedLast = assignedCount > 0 && otherDepts.length === 0;
+              return (
+                <>
+                  <div className="space-y-3 text-sm text-slate-700">
+                    <p>
+                      คุณต้องการลบกลุ่มงานย่อย{' '}
+                      <span className="font-semibold text-slate-900">{deletingDept.nameTh}</span>{' '}
+                      ({deletingDept.code}) ใช่หรือไม่?
+                    </p>
+                    {assignedCount > 0 && otherDepts.length > 0 && (
+                      <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-2 text-xs text-amber-900">
+                        <p className="font-medium">
+                          มีบุคลากรสังกัดกลุ่มงานนี้อยู่ {assignedCount} คน — กรุณาเลือกกลุ่มงานปลายทางที่จะย้ายไปก่อนลบ:
+                        </p>
+                        <select
+                          value={reassignDeptId}
+                          onChange={(e) => setReassignDeptId(Number(e.target.value))}
+                          className="w-full px-3 py-1.5 border border-amber-300 rounded-lg bg-white text-slate-900 text-xs"
+                        >
+                          {otherDepts.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.nameTh} ({d.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {blockedLast && (
+                      <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                        ไม่สามารถลบกลุ่มงานสุดท้ายได้ เนื่องจากยังมีบุคลากรสังกัดอยู่ {assignedCount} คน และไม่มีกลุ่มงานอื่นให้ย้ายไป
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                    <button
+                      type="button"
+                      disabled={deletingDeptBusy}
+                      onClick={() => setDeletingDept(null)}
+                      className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingDeptBusy || blockedLast}
+                      onClick={confirmDeleteDept}
+                      className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      {deletingDeptBusy ? 'กำลังลบ...' : 'ยืนยันลบกลุ่มงาน'}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirm Delete Position */}
+      {deletingPos && (
+        <div className="fixed inset-0 z-[60] bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h2 className="text-base font-bold text-red-700">ยืนยันการลบตำแหน่งงาน</h2>
+              <button
+                type="button"
+                onClick={() => !deletingPosBusy && setDeletingPos(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {(() => {
+              const assignedCount = data.employees.filter(
+                (e) => e.positionId === deletingPos.id,
+              ).length;
+              const otherPositions = data.positions.filter((p) => p.id !== deletingPos.id);
+              const blockedLast = assignedCount > 0 && otherPositions.length === 0;
+              return (
+                <>
+                  <div className="space-y-3 text-sm text-slate-700">
+                    <p>
+                      คุณต้องการลบตำแหน่งงาน{' '}
+                      <span className="font-semibold text-slate-900">{deletingPos.titleTh}</span>{' '}
+                      ใช่หรือไม่?
+                    </p>
+                    {assignedCount > 0 && otherPositions.length > 0 && (
+                      <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-2 text-xs text-amber-900">
+                        <p className="font-medium">
+                          มีบุคลากรใช้งานตำแหน่งนี้อยู่ {assignedCount} คน — กรุณาเลือกตำแหน่งปลายทางที่จะย้ายไปก่อนลบ:
+                        </p>
+                        <select
+                          value={reassignPosId}
+                          onChange={(e) => setReassignPosId(Number(e.target.value))}
+                          className="w-full px-3 py-1.5 border border-amber-300 rounded-lg bg-white text-slate-900 text-xs"
+                        >
+                          {otherPositions.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.titleTh} ({p.levelName || '-'})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {blockedLast && (
+                      <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                        ไม่สามารถลบตำแหน่งสุดท้ายได้ เนื่องจากยังมีบุคลากรใช้งานอยู่ {assignedCount} คน
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                    <button
+                      type="button"
+                      disabled={deletingPosBusy}
+                      onClick={() => setDeletingPos(null)}
+                      className="px-4 py-2 text-xs text-slate-700 border border-slate-300 rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingPosBusy || blockedLast}
+                      onClick={confirmDeletePos}
+                      className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      {deletingPosBusy ? 'กำลังลบ...' : 'ยืนยันลบตำแหน่ง'}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
