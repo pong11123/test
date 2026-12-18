@@ -1059,35 +1059,49 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         }
       }
 
-      const reqId = nextNumericId();
+      const reqId = Math.trunc(nextNumericId());
       const requestNo = `SRH-LV-${fiscalYear}-${String(Date.now()).slice(-5)}`;
       const att = body.attachment as { fileName: string; mimeType: string; fileSize: number; fileData: string } | null | undefined;
       const submittedAt = status === 'pending_head' ? new Date().toISOString() : null;
+      const cleanReason = String(body.reason || '').trim().slice(0, 1000);
+      if (!cleanReason) {
+        return jsonResponse({ error: 'กรุณาระบุเหตุผลการลา' }, 400);
+      }
+      const cleanDeptId = Math.trunc(Number(emp.departmentId));
+      const cleanEmpId = Math.trunc(empId);
+      const cleanLtId = Math.trunc(ltId);
+      const cleanPolicyId = activePolicy?.id != null ? Math.trunc(Number(activePolicy.id)) : null;
+      const cleanRepId = body.replacementEmployeeId ? Math.trunc(Number(body.replacementEmployeeId)) : null;
+      const cleanTotalDays = Math.round(calc.totalDays * 100) / 100;
 
-      await runStep('leaveRequests/create', () =>
-        setDoc(doc(db, 'leaveRequests', String(reqId)), {
+      try {
+        await setDoc(doc(db, 'leaveRequests', String(reqId)), {
           id: reqId,
           requestNo,
-          employeeId: empId,
-          departmentId: emp.departmentId,
+          employeeId: cleanEmpId,
+          departmentId: cleanDeptId,
           ownerUid: fbUser.uid,
-          leaveTypeId: ltId,
-          policyId: activePolicy?.id ?? null,
+          leaveTypeId: cleanLtId,
+          policyId: cleanPolicyId,
           startDate,
           endDate,
           startPeriod,
           endPeriod,
-          totalDays: calc.totalDays,
-          reason: String(body.reason || '').trim().slice(0, 1000),
+          totalDays: cleanTotalDays,
+          reason: cleanReason,
           contactInfo: String(body.contactInfo || '').slice(0, 200),
-          replacementEmployeeId: body.replacementEmployeeId ? Number(body.replacementEmployeeId) : null,
+          replacementEmployeeId: cleanRepId,
           attachmentPath: att?.fileName ? String(att.fileName).slice(0, 200) : '',
           status,
           submittedAt,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        }),
-      );
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        const diag = `emp=${cleanEmpId}, callerEmp=${String(caller?.employeeId ?? 'null')}, dept=${cleanDeptId}, lt=${cleanLtId}, pol=${String(cleanPolicyId)}, days=${cleanTotalDays}, status=${status}, role=${String(caller?.role ?? 'none')}, acctStatus=${String(caller?.status ?? 'none')}`;
+        throw new Error(`[leaveRequests/create] ${msg} (${diag})`);
+      }
 
       if (att?.fileData) {
         const attId = nextNumericId();

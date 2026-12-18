@@ -56,17 +56,17 @@ service cloud.firestore {
     }
 
     function isActiveMember() {
-      return isAdmin() || (hasAccount() && userAccount().status == 'active');
+      return isAdmin() || (hasAccount() && userAccount().get('status', 'pending') == 'active');
     }
 
     function isHeadReviewer() {
-      return isAdmin() || (hasAccount() && userAccount().status == 'active' &&
-        (userAccount().role == 'head' || userAccount().canApproveHead == true));
+      return isAdmin() || (hasAccount() && userAccount().get('status', 'pending') == 'active' &&
+        (userAccount().get('role', 'staff') == 'head' || userAccount().get('canApproveHead', false) == true));
     }
 
     function isFinalApprover() {
-      return isAdmin() || (hasAccount() && userAccount().status == 'active' &&
-        (userAccount().role == 'approver' || userAccount().canApproveFinal == true));
+      return isAdmin() || (hasAccount() && userAccount().get('status', 'pending') == 'active' &&
+        (userAccount().get('role', 'staff') == 'approver' || userAccount().get('canApproveFinal', false) == true));
     }
 
     function isReviewer() {
@@ -74,22 +74,22 @@ service cloud.firestore {
     }
 
     function canManageStaff() {
-      return isAdmin() || (hasAccount() && userAccount().status == 'active' && userAccount().canManageStaff == true);
+      return isAdmin() || (hasAccount() && userAccount().get('status', 'pending') == 'active' && userAccount().get('canManageStaff', false) == true);
     }
 
     function canManagePolicies() {
-      return isAdmin() || (hasAccount() && userAccount().status == 'active' && userAccount().canManagePolicies == true);
+      return isAdmin() || (hasAccount() && userAccount().get('status', 'pending') == 'active' && userAccount().get('canManagePolicies', false) == true);
     }
 
     function canManagePermissions() {
-      return isAdmin() || (hasAccount() && userAccount().status == 'active' && userAccount().canManagePermissions == true);
+      return isAdmin() || (hasAccount() && userAccount().get('status', 'pending') == 'active' && userAccount().get('canManagePermissions', false) == true);
     }
 
     function isSelfOrOwner(data) {
       return data.ownerUid == request.auth.uid || (
         hasAccount() &&
-        userAccount().employeeId != null &&
-        data.employeeId == userAccount().employeeId
+        userAccount().get('employeeId', null) != null &&
+        data.employeeId == userAccount().get('employeeId', null)
       );
     }
 
@@ -519,24 +519,32 @@ service cloud.firestore {
     match /leaveBalances/{balanceId} {
       allow get: if isValidId(balanceId) && (
         isReviewer() || canManageStaff() ||
-        (isActiveMember() && hasAccount() && existing().employeeId == userAccount().employeeId)
+        (isActiveMember() && hasAccount() && existing().employeeId == userAccount().get('employeeId', null))
       );
       allow list: if isReviewer() || canManageStaff() ||
-        (isActiveMember() && hasAccount() && resource.data.employeeId == userAccount().employeeId);
+        (isActiveMember() && hasAccount() && resource.data.employeeId == userAccount().get('employeeId', null));
 
       allow create: if isValidId(balanceId) && isValidLeaveBalance(incoming()) && (isReviewer() || canManageStaff());
       allow update: if isValidId(balanceId) && isValidLeaveBalance(incoming()) && (
-        isAdmin() || canManageStaff() || isReviewer() || (
-          isActiveMember() && hasAccount() &&
-          existing().employeeId == userAccount().employeeId &&
-          incoming().employeeId == existing().employeeId &&
-          incoming().leaveTypeId == existing().leaveTypeId &&
-          incoming().fiscalYear == existing().fiscalYear &&
-          incoming().entitledDays == existing().entitledDays &&
-          incoming().carriedDays == existing().carriedDays &&
-          incoming().adjustedDays == existing().adjustedDays &&
-          incoming().usedDays == existing().usedDays &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['pendingDays'])
+        isAdmin() || (
+          hasAccount() && userAccount().status == 'active' && (
+            userAccount().role in ['head', 'approver'] ||
+            userAccount().get('canApproveHead', false) == true ||
+            userAccount().get('canApproveFinal', false) == true ||
+            userAccount().get('canManageStaff', false) == true ||
+            (
+              userAccount().get('employeeId', null) != null &&
+              existing().employeeId == userAccount().get('employeeId', null) &&
+              incoming().employeeId == existing().employeeId &&
+              incoming().leaveTypeId == existing().leaveTypeId &&
+              incoming().fiscalYear == existing().fiscalYear &&
+              incoming().entitledDays == existing().entitledDays &&
+              incoming().carriedDays == existing().carriedDays &&
+              incoming().adjustedDays == existing().adjustedDays &&
+              incoming().usedDays == existing().usedDays &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['pendingDays'])
+            )
+          )
         )
       );
       allow delete: if isValidId(balanceId) && isAdmin();
@@ -547,8 +555,8 @@ service cloud.firestore {
         isReviewer() || canManageStaff() || (
           isActiveMember() && (
             existing().ownerUid == request.auth.uid ||
-            (hasAccount() && existing().employeeId == userAccount().employeeId) ||
-            (hasAccount() && userAccount().departmentId != null && existing().departmentId == userAccount().departmentId)
+            (hasAccount() && existing().employeeId == userAccount().get('employeeId', null)) ||
+            (hasAccount() && userAccount().get('departmentId', null) != null && existing().departmentId == userAccount().get('departmentId', null))
           )
         )
       );
@@ -556,25 +564,31 @@ service cloud.firestore {
       allow list: if isReviewer() || canManageStaff() || (
         isActiveMember() && (
           resource.data.ownerUid == request.auth.uid ||
-          (hasAccount() && resource.data.employeeId == userAccount().employeeId) ||
-          (hasAccount() && userAccount().departmentId != null && resource.data.departmentId == userAccount().departmentId)
+          (hasAccount() && resource.data.employeeId == userAccount().get('employeeId', null)) ||
+          (hasAccount() && userAccount().get('departmentId', null) != null && resource.data.departmentId == userAccount().get('departmentId', null))
         )
       );
 
-      allow create: if isValidId(requestId) && isActiveMember() &&
+      allow create: if isValidId(requestId) &&
         isValidLeaveRequest(incoming()) &&
         incoming().ownerUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          ((isReviewer() || canManageStaff()) && incoming().status in ['draft', 'pending_head']) ||
-          (hasAccount() && userAccount().employeeId != null &&
-            incoming().employeeId == userAccount().employeeId &&
-            incoming().status in ['draft', 'pending_head'])
+          (hasAccount() && userAccount().status == 'active' &&
+            incoming().status in ['draft', 'pending_head'] && (
+              userAccount().role in ['head', 'approver'] ||
+              userAccount().get('canApproveHead', false) == true ||
+              userAccount().get('canApproveFinal', false) == true ||
+              userAccount().get('canManageStaff', false) == true ||
+              (userAccount().get('employeeId', null) != null &&
+                incoming().employeeId == userAccount().get('employeeId', null))
+            )
+          )
         );
 
-      allow update: if isValidId(requestId) && isActiveMember() &&
+      allow update: if isValidId(requestId) &&
         isValidLeaveRequest(incoming()) &&
         incoming().id == existing().id &&
         incoming().ownerUid == existing().ownerUid &&
@@ -584,9 +598,11 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
+            hasAccount() && userAccount().status == 'active' &&
             !(existing().status in ['approved', 'rejected', 'cancelled']) && (
               // Owner actions: edit draft/revision/pending_head, resubmit, cancel
-              (isSelfOrOwner(existing()) && (
+              ((existing().ownerUid == request.auth.uid ||
+                (userAccount().get('employeeId', null) != null && existing().employeeId == userAccount().get('employeeId', null))) && (
                 (existing().status in ['draft', 'revision_requested', 'pending_head'] &&
                   incoming().status in ['draft', 'pending_head'] &&
                   incoming().diff(existing()).affectedKeys().hasOnly([
@@ -598,11 +614,13 @@ service cloud.firestore {
                   incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
               )) ||
               // Tier 1: Department Head action
-              (isHeadReviewer() && existing().status == 'pending_head' &&
+              ((userAccount().role == 'head' || userAccount().get('canApproveHead', false) == true) &&
+                existing().status == 'pending_head' &&
                 incoming().status in ['pending_approver', 'rejected', 'revision_requested'] &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
               // Tier 2: Final Approver action
-              (isFinalApprover() && existing().status in ['pending_approver', 'head_approved'] &&
+              ((userAccount().role == 'approver' || userAccount().get('canApproveFinal', false) == true) &&
+                existing().status in ['pending_approver', 'head_approved'] &&
                 incoming().status in ['approved', 'rejected', 'revision_requested'] &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
             )
@@ -620,25 +638,31 @@ service cloud.firestore {
         isReviewer() || canManageStaff() || (
           isActiveMember() && (
             existing().ownerUid == request.auth.uid ||
-            (hasAccount() && existing().employeeId == userAccount().employeeId)
+            (hasAccount() && existing().employeeId == userAccount().get('employeeId', null))
           )
         )
       );
       allow list: if isReviewer() || canManageStaff() || (
         isActiveMember() && (
           resource.data.ownerUid == request.auth.uid ||
-          (hasAccount() && resource.data.employeeId == userAccount().employeeId)
+          (hasAccount() && resource.data.employeeId == userAccount().get('employeeId', null))
         )
       );
-      allow create: if isValidId(approvalId) && isActiveMember() &&
+      allow create: if isValidId(approvalId) &&
         isValidLeaveApproval(incoming()) &&
         incoming().actedAt == request.time &&
         (
-          isReviewer() ||
-          (isSelfOrOwner(incoming()) &&
-            incoming().approverUid == request.auth.uid &&
-            incoming().stepLevel == 0 &&
-            incoming().action in ['submitted', 'cancelled', 'edited'])
+          isAdmin() ||
+          (hasAccount() && userAccount().status == 'active' && (
+            userAccount().role in ['head', 'approver'] ||
+            userAccount().get('canApproveHead', false) == true ||
+            userAccount().get('canApproveFinal', false) == true ||
+            ((incoming().ownerUid == request.auth.uid ||
+              (userAccount().get('employeeId', null) != null && incoming().employeeId == userAccount().get('employeeId', null))) &&
+              incoming().approverUid == request.auth.uid &&
+              incoming().stepLevel == 0 &&
+              incoming().action in ['submitted', 'cancelled', 'edited'])
+          ))
         );
       allow update: if false;
       allow delete: if isValidId(approvalId) && isAdmin();
