@@ -199,8 +199,8 @@ export function LeaveRequestFormView({
       e.target.value = '';
       return;
     }
-    if (file.size > 450 * 1024) {
-      setErrorMsg('ขนาดไฟล์แนบต้องไม่เกิน 450 KB เพื่อให้บันทึกบนฐานข้อมูลได้อย่างปลอดภัย');
+    if (file.size <= 0 || file.size > 450 * 1024) {
+      setErrorMsg('ขนาดไฟล์แนบต้องอยู่ระหว่าง 1 Byte ถึง 450 KB เพื่อให้บันทึกบนฐานข้อมูลได้อย่างปลอดภัย');
       e.target.value = '';
       return;
     }
@@ -534,7 +534,7 @@ export function LeaveRequestFormView({
                   <span className="truncate">
                     {attachment
                       ? `${attachment.fileName} (${Math.round(attachment.fileSize / 1024)} KB)`
-                      : 'คลิกเพื่อเลือกไฟล์แนบ (PDF, JPG, PNG ขนาดไม่เกิน 2 MB)'}
+                      : 'คลิกเพื่อเลือกไฟล์แนบ (PDF, JPG, PNG ขนาดไม่เกิน 450 KB)'}
                   </span>
                 </div>
                 <input

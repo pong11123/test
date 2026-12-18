@@ -117,6 +117,15 @@ async function listDocs<T>(colName: string, ...constraints: QueryConstraint[]): 
   }
 }
 
+async function runStep<T>(stepLabel: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new Error(`[${stepLabel}] ${msg}`);
+  }
+}
+
 async function commitInBatches(ops: Array<(batch: ReturnType<typeof writeBatch>) => void>) {
   const CHUNK_SIZE = 380;
   for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
@@ -1030,8 +1039,8 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         null;
 
       const fiscalYear = getThaiFiscalYear(startDate);
-      const balDocs = await getDocs(
-        query(collection(db, 'leaveBalances'), where('employeeId', '==', empId), limit(50)),
+      const balDocs = await runStep('leaveBalances/list', () =>
+        getDocs(query(collection(db, 'leaveBalances'), where('employeeId', '==', empId), limit(50))),
       );
       const balDoc = balDocs.docs.find((d) => {
         const b = d.data() as LeaveBalance;
@@ -1055,77 +1064,89 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       const att = body.attachment as { fileName: string; mimeType: string; fileSize: number; fileData: string } | null | undefined;
       const submittedAt = status === 'pending_head' ? new Date().toISOString() : null;
 
-      await setDoc(doc(db, 'leaveRequests', String(reqId)), {
-        id: reqId,
-        requestNo,
-        employeeId: empId,
-        departmentId: emp.departmentId,
-        ownerUid: fbUser.uid,
-        leaveTypeId: ltId,
-        policyId: activePolicy?.id ?? null,
-        startDate,
-        endDate,
-        startPeriod,
-        endPeriod,
-        totalDays: calc.totalDays,
-        reason: String(body.reason || '').slice(0, 1000),
-        contactInfo: String(body.contactInfo || '').slice(0, 200),
-        replacementEmployeeId: body.replacementEmployeeId ? Number(body.replacementEmployeeId) : null,
-        attachmentPath: att?.fileName ? String(att.fileName).slice(0, 200) : '',
-        status,
-        submittedAt,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await runStep('leaveRequests/create', () =>
+        setDoc(doc(db, 'leaveRequests', String(reqId)), {
+          id: reqId,
+          requestNo,
+          employeeId: empId,
+          departmentId: emp.departmentId,
+          ownerUid: fbUser.uid,
+          leaveTypeId: ltId,
+          policyId: activePolicy?.id ?? null,
+          startDate,
+          endDate,
+          startPeriod,
+          endPeriod,
+          totalDays: calc.totalDays,
+          reason: String(body.reason || '').trim().slice(0, 1000),
+          contactInfo: String(body.contactInfo || '').slice(0, 200),
+          replacementEmployeeId: body.replacementEmployeeId ? Number(body.replacementEmployeeId) : null,
+          attachmentPath: att?.fileName ? String(att.fileName).slice(0, 200) : '',
+          status,
+          submittedAt,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
 
       if (att?.fileData) {
         const attId = nextNumericId();
-        await setDoc(doc(db, 'leaveAttachments', String(attId)), {
-          id: attId,
-          leaveRequestId: reqId,
-          ownerUid: fbUser.uid,
-          fileName: String(att.fileName).slice(0, 200),
-          mimeType: String(att.mimeType).slice(0, 100),
-          fileSize: Number(att.fileSize) || 0,
-          fileData: String(att.fileData).slice(0, 700000),
-          uploadedAt: serverTimestamp(),
-        });
+        await runStep('leaveAttachments/create', () =>
+          setDoc(doc(db, 'leaveAttachments', String(attId)), {
+            id: attId,
+            leaveRequestId: reqId,
+            ownerUid: fbUser.uid,
+            fileName: String(att.fileName).slice(0, 200),
+            mimeType: String(att.mimeType).slice(0, 100),
+            fileSize: Number(att.fileSize) || 0,
+            fileData: String(att.fileData).slice(0, 700000),
+            uploadedAt: serverTimestamp(),
+          }),
+        );
       }
 
       if (status === 'pending_head') {
         if (balDoc && balance) {
-          await updateDoc(balDoc.ref, { pendingDays: balance.pendingDays + calc.totalDays });
+          await runStep('leaveBalances/update', () =>
+            updateDoc(balDoc.ref, {
+              pendingDays: Math.max(0, Math.round((Number(balance.pendingDays || 0) + calc.totalDays) * 100) / 100),
+            }),
+          );
         }
         const apId = nextNumericId();
-        await setDoc(doc(db, 'leaveApprovals', String(apId)), {
-          id: apId,
-          leaveRequestId: reqId,
-          employeeId: empId,
-          departmentId: emp.departmentId,
-          ownerUid: fbUser.uid,
-          stepLevel: 0,
-          approverUid: fbUser.uid,
-          approverName: `${emp.prefix}${emp.firstName} ${emp.lastName}`,
-          approverPosition: 'ผู้ยื่นใบลา',
-          action: 'submitted',
-          comment: 'ยื่นคำขอลาเข้าสู่ระบบ',
-          manpowerRemaining: manpower.remainingStaff,
-          manpowerMinRequired: manpower.minRequired,
-          actedAt: serverTimestamp(),
-        });
+        await runStep('leaveApprovals/create', () =>
+          setDoc(doc(db, 'leaveApprovals', String(apId)), {
+            id: apId,
+            leaveRequestId: reqId,
+            employeeId: empId,
+            departmentId: emp.departmentId,
+            ownerUid: fbUser.uid,
+            stepLevel: 0,
+            approverUid: fbUser.uid,
+            approverName: `${emp.prefix}${emp.firstName} ${emp.lastName}`.trim().slice(0, 160),
+            approverPosition: 'ผู้ยื่นใบลา',
+            action: 'submitted',
+            comment: 'ยื่นคำขอลาเข้าสู่ระบบ',
+            manpowerRemaining: Math.trunc(manpower.remainingStaff),
+            manpowerMinRequired: Math.trunc(manpower.minRequired),
+            actedAt: serverTimestamp(),
+          }),
+        );
 
         const notifId = nextNumericId();
-        await setDoc(doc(db, 'notifications', String(notifId)), {
-          id: notifId,
-          targetRole: 'head',
-          targetEmployeeId: null,
-          targetUid: null,
-          title: `คำขอลาใหม่: ${emp.prefix}${emp.firstName} ${emp.lastName}`.slice(0, 200),
-          message: `${lt.nameTh} ${calc.totalDays} วัน (${manpower.departmentName})`.slice(0, 600),
-          isRead: false,
-          relatedRequestId: reqId,
-          createdAt: serverTimestamp(),
-        });
+        await runStep('notifications/create', () =>
+          setDoc(doc(db, 'notifications', String(notifId)), {
+            id: notifId,
+            targetRole: 'head',
+            targetEmployeeId: null,
+            targetUid: null,
+            title: `คำขอลาใหม่: ${emp.prefix}${emp.firstName} ${emp.lastName}`.slice(0, 200),
+            message: `${lt.nameTh} ${calc.totalDays} วัน (${manpower.departmentName})`.slice(0, 600),
+            isRead: false,
+            relatedRequestId: reqId,
+            createdAt: serverTimestamp(),
+          }),
+        );
       }
 
       await appendAuditLog(
@@ -1158,8 +1179,8 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       for (const s of settingsDocs) settings[s.settingKey] = s.settingValue;
 
       const fiscalYear = getThaiFiscalYear(req.startDate);
-      const balDocs = await getDocs(
-        query(collection(db, 'leaveBalances'), where('employeeId', '==', req.employeeId), limit(50)),
+      const balDocs = await runStep('leaveBalances/list', () =>
+        getDocs(query(collection(db, 'leaveBalances'), where('employeeId', '==', req.employeeId), limit(50))),
       );
       const balDoc = balDocs.docs.find((d) => {
         const b = d.data() as LeaveBalance;
@@ -1177,6 +1198,7 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         excludeRequestId: req.id,
       });
 
+      const roundDays = (v: number) => Math.max(0, Math.round(v * 100) / 100);
       let nextStatus: LeaveStatus = req.status;
       let stepLevel = 1;
       let approverName = settings['head_name'] || 'หัวหน้ากลุ่มงาน';
@@ -1188,21 +1210,31 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       } else if (action === 'head_reject') {
         nextStatus = 'rejected';
         approvalAction = 'rejected';
-        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+        if (balDoc && balance) {
+          await runStep('leaveBalances/update', () =>
+            updateDoc(balDoc.ref, { pendingDays: roundDays(Number(balance.pendingDays || 0) - req.totalDays) }),
+          );
+        }
       } else if (action === 'head_revision') {
         nextStatus = 'revision_requested';
         approvalAction = 'revision_requested';
-        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+        if (balDoc && balance) {
+          await runStep('leaveBalances/update', () =>
+            updateDoc(balDoc.ref, { pendingDays: roundDays(Number(balance.pendingDays || 0) - req.totalDays) }),
+          );
+        }
       } else if (action === 'final_approve') {
         nextStatus = 'approved';
         stepLevel = 2;
         approverName = settings['approver_name'] || 'ผู้อำนวยการโรงพยาบาลสุรินทร์';
         approverPosition = settings['approver_position'] || 'ผู้มีอำนาจอนุมัติ';
         if (balDoc && balance) {
-          await updateDoc(balDoc.ref, {
-            pendingDays: Math.max(0, balance.pendingDays - req.totalDays),
-            usedDays: balance.usedDays + req.totalDays,
-          });
+          await runStep('leaveBalances/update', () =>
+            updateDoc(balDoc.ref, {
+              pendingDays: roundDays(Number(balance.pendingDays || 0) - req.totalDays),
+              usedDays: roundDays(Number(balance.usedDays || 0) + req.totalDays),
+            }),
+          );
         }
       } else if (action === 'final_reject') {
         nextStatus = 'rejected';
@@ -1210,14 +1242,22 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         approverName = settings['approver_name'] || 'ผู้อำนวยการโรงพยาบาลสุรินทร์';
         approverPosition = settings['approver_position'] || 'ผู้มีอำนาจอนุมัติ';
         approvalAction = 'rejected';
-        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+        if (balDoc && balance) {
+          await runStep('leaveBalances/update', () =>
+            updateDoc(balDoc.ref, { pendingDays: roundDays(Number(balance.pendingDays || 0) - req.totalDays) }),
+          );
+        }
       } else if (action === 'final_revision') {
         nextStatus = 'revision_requested';
         stepLevel = 2;
         approverName = settings['approver_name'] || 'ผู้อำนวยการโรงพยาบาลสุรินทร์';
         approverPosition = settings['approver_position'] || 'ผู้มีอำนาจอนุมัติ';
         approvalAction = 'revision_requested';
-        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+        if (balDoc && balance) {
+          await runStep('leaveBalances/update', () =>
+            updateDoc(balDoc.ref, { pendingDays: roundDays(Number(balance.pendingDays || 0) - req.totalDays) }),
+          );
+        }
       } else if (action === 'cancel') {
         const prev = req.status;
         nextStatus = 'cancelled';
@@ -1226,9 +1266,14 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         approverPosition = 'ผู้ยื่นใบลา / ผู้ดูแลระบบ';
         approvalAction = 'cancelled';
         if (balDoc && balance) {
-          if (prev === 'approved') await updateDoc(balDoc.ref, { usedDays: Math.max(0, balance.usedDays - req.totalDays) });
-          else if (prev === 'pending_head' || prev === 'pending_approver' || prev === 'head_approved') {
-            await updateDoc(balDoc.ref, { pendingDays: Math.max(0, balance.pendingDays - req.totalDays) });
+          if (prev === 'approved') {
+            await runStep('leaveBalances/update', () =>
+              updateDoc(balDoc.ref, { usedDays: roundDays(Number(balance.usedDays || 0) - req.totalDays) }),
+            );
+          } else if (prev === 'pending_head' || prev === 'pending_approver' || prev === 'head_approved') {
+            await runStep('leaveBalances/update', () =>
+              updateDoc(balDoc.ref, { pendingDays: roundDays(Number(balance.pendingDays || 0) - req.totalDays) }),
+            );
           }
         }
       } else if (action === 'submit_draft' || action === 'resubmit') {
@@ -1245,64 +1290,79 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
           countWeekends: lt?.countWeekends ?? false,
           holidayDates: new Set(holidays.map((h) => h.holidayDate)),
         });
+        const cleanReason = String(updatedFields.reason ?? req.reason).trim().slice(0, 1000) || req.reason;
         nextStatus = 'pending_head';
         stepLevel = 0;
         approverName = emp ? `${emp.prefix}${emp.firstName} ${emp.lastName}` : 'ผู้ยื่นใบลา';
         approverPosition = 'ผู้ยื่นใบลา';
         approvalAction = 'submitted';
-        await updateDoc(reqRef, {
-          startDate: startD,
-          endDate: endD,
-          startPeriod: startP,
-          endPeriod: endP,
-          totalDays: calc.totalDays,
-          reason: String(updatedFields.reason ?? req.reason).slice(0, 1000),
-          contactInfo: String(updatedFields.contactInfo ?? req.contactInfo).slice(0, 200),
-          replacementEmployeeId:
-            updatedFields.replacementEmployeeId !== undefined
-              ? (updatedFields.replacementEmployeeId as number | null)
-              : req.replacementEmployeeId,
-          status: nextStatus,
-          submittedAt: new Date().toISOString(),
-          updatedAt: serverTimestamp(),
-        });
-        if (balDoc && balance) await updateDoc(balDoc.ref, { pendingDays: balance.pendingDays + calc.totalDays });
+        await runStep('leaveRequests/update', () =>
+          updateDoc(reqRef, {
+            startDate: startD,
+            endDate: endD,
+            startPeriod: startP,
+            endPeriod: endP,
+            totalDays: calc.totalDays,
+            reason: cleanReason,
+            contactInfo: String(updatedFields.contactInfo ?? req.contactInfo).slice(0, 200),
+            replacementEmployeeId:
+              updatedFields.replacementEmployeeId !== undefined
+                ? (updatedFields.replacementEmployeeId as number | null)
+                : req.replacementEmployeeId,
+            status: nextStatus,
+            submittedAt: new Date().toISOString(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+        if (balDoc && balance) {
+          await runStep('leaveBalances/update', () =>
+            updateDoc(balDoc.ref, {
+              pendingDays: roundDays(Number(balance.pendingDays || 0) + calc.totalDays),
+            }),
+          );
+        }
       }
 
       if (action !== 'submit_draft' && action !== 'resubmit') {
-        await updateDoc(reqRef, { status: nextStatus, updatedAt: serverTimestamp() });
+        await runStep('leaveRequests/update', () =>
+          updateDoc(reqRef, { status: nextStatus, updatedAt: serverTimestamp() }),
+        );
       }
 
       const apId = nextNumericId();
-      await setDoc(doc(db, 'leaveApprovals', String(apId)), {
-        id: apId,
-        leaveRequestId: req.id,
-        employeeId: req.employeeId,
-        departmentId: req.departmentId ?? emp?.departmentId ?? 1,
-        ownerUid: req.ownerUid || fbUser.uid,
-        stepLevel,
-        approverUid: fbUser.uid,
-        approverName: approverName.slice(0, 160),
-        approverPosition: approverPosition.slice(0, 160),
-        action: approvalAction,
-        comment,
-        manpowerRemaining: manpower.remainingStaff,
-        manpowerMinRequired: manpower.minRequired,
-        actedAt: serverTimestamp(),
-      });
+      await runStep('leaveApprovals/create', () =>
+        setDoc(doc(db, 'leaveApprovals', String(apId)), {
+          id: apId,
+          leaveRequestId: req.id,
+          employeeId: req.employeeId,
+          departmentId: req.departmentId ?? emp?.departmentId ?? 1,
+          ownerUid: req.ownerUid || fbUser.uid,
+          stepLevel,
+          approverUid: fbUser.uid,
+          approverName: approverName.trim().slice(0, 160),
+          approverPosition: approverPosition.slice(0, 160),
+          action: approvalAction,
+          comment,
+          manpowerRemaining: Math.trunc(manpower.remainingStaff),
+          manpowerMinRequired: Math.trunc(manpower.minRequired),
+          actedAt: serverTimestamp(),
+        }),
+      );
 
       const notifId = nextNumericId();
-      await setDoc(doc(db, 'notifications', String(notifId)), {
-        id: notifId,
-        targetRole: nextStatus === 'pending_approver' ? 'approver' : 'staff',
-        targetEmployeeId: req.employeeId,
-        targetUid: req.ownerUid || null,
-        title: `อัปเดตสถานะใบลา ${req.requestNo}`.slice(0, 200),
-        message: `${emp?.prefix ?? ''}${emp?.firstName ?? ''} ${emp?.lastName ?? ''} — สถานะ: ${nextStatus}`.slice(0, 600),
-        isRead: false,
-        relatedRequestId: req.id,
-        createdAt: serverTimestamp(),
-      });
+      await runStep('notifications/create', () =>
+        setDoc(doc(db, 'notifications', String(notifId)), {
+          id: notifId,
+          targetRole: nextStatus === 'pending_approver' ? 'approver' : 'staff',
+          targetEmployeeId: req.employeeId,
+          targetUid: req.ownerUid || null,
+          title: `อัปเดตสถานะใบลา ${req.requestNo}`.slice(0, 200),
+          message: `${emp?.prefix ?? ''}${emp?.firstName ?? ''} ${emp?.lastName ?? ''} — สถานะ: ${nextStatus}`.slice(0, 600),
+          isRead: false,
+          relatedRequestId: req.id,
+          createdAt: serverTimestamp(),
+        }),
+      );
 
       await appendAuditLog(`LEAVE_${action.toUpperCase()}`, 'leave_request', req.requestNo, `${approverName} ดำเนินการ ${action}`);
       return jsonResponse({ ok: true, status: nextStatus });
@@ -1321,7 +1381,7 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       const isAdminCaller =
         isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) || caller?.role === 'admin';
       const isOwnerEditable =
-        req.ownerUid === fbUser.uid &&
+        (req.ownerUid === fbUser.uid || (caller?.employeeId != null && caller.employeeId === req.employeeId)) &&
         (req.status === 'draft' || req.status === 'revision_requested' || req.status === 'pending_head');
 
       if (!isAdminCaller && !isOwnerEditable) {
@@ -1410,8 +1470,8 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
 
       const oldFy = getThaiFiscalYear(req.startDate);
       const newFy = getThaiFiscalYear(startDate);
-      const balDocs = await getDocs(
-        query(collection(db, 'leaveBalances'), where('employeeId', '==', req.employeeId), limit(50)),
+      const balDocs = await runStep('leaveBalances/list', () =>
+        getDocs(query(collection(db, 'leaveBalances'), where('employeeId', '==', req.employeeId), limit(50))),
       );
       const findBalDoc = (ltId: number, fy: number) =>
         balDocs.docs.find((d) => {
@@ -1433,65 +1493,76 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
           ? calc.totalDays
           : 0;
 
+      const roundDays = (v: number) => Math.max(0, Math.round(v * 100) / 100);
       if (oldBalDoc && newBalDoc && oldBalDoc.id === newBalDoc.id) {
         const b = oldBalDoc.data() as LeaveBalance;
-        const nextUsed = Math.max(0, b.usedDays - oldUsedDelta + newUsedDelta);
-        const nextPending = Math.max(0, b.pendingDays - oldPendingDelta + newPendingDelta);
-        await updateDoc(oldBalDoc.ref, { usedDays: nextUsed, pendingDays: nextPending });
+        const nextUsed = roundDays(b.usedDays - oldUsedDelta + newUsedDelta);
+        const nextPending = roundDays(b.pendingDays - oldPendingDelta + newPendingDelta);
+        if (nextUsed !== b.usedDays || nextPending !== b.pendingDays) {
+          const balPatch: Record<string, number> = { pendingDays: nextPending };
+          if (nextUsed !== b.usedDays) balPatch.usedDays = nextUsed;
+          await runStep('leaveBalances/update', () => updateDoc(oldBalDoc.ref, balPatch));
+        }
       } else {
         if (oldBalDoc && (oldUsedDelta > 0 || oldPendingDelta > 0)) {
           const ob = oldBalDoc.data() as LeaveBalance;
-          await updateDoc(oldBalDoc.ref, {
-            usedDays: Math.max(0, ob.usedDays - oldUsedDelta),
-            pendingDays: Math.max(0, ob.pendingDays - oldPendingDelta),
-          });
+          const nextUsed = roundDays(ob.usedDays - oldUsedDelta);
+          const nextPending = roundDays(ob.pendingDays - oldPendingDelta);
+          const balPatch: Record<string, number> = { pendingDays: nextPending };
+          if (nextUsed !== ob.usedDays) balPatch.usedDays = nextUsed;
+          await runStep('leaveBalances/update', () => updateDoc(oldBalDoc.ref, balPatch));
         }
         if (newBalDoc && (newUsedDelta > 0 || newPendingDelta > 0)) {
           const nb = newBalDoc.data() as LeaveBalance;
-          await updateDoc(newBalDoc.ref, {
-            usedDays: Math.max(0, nb.usedDays + newUsedDelta),
-            pendingDays: Math.max(0, nb.pendingDays + newPendingDelta),
-          });
+          const nextUsed = roundDays(nb.usedDays + newUsedDelta);
+          const nextPending = roundDays(nb.pendingDays + newPendingDelta);
+          const balPatch: Record<string, number> = { pendingDays: nextPending };
+          if (nextUsed !== nb.usedDays) balPatch.usedDays = nextUsed;
+          await runStep('leaveBalances/update', () => updateDoc(newBalDoc.ref, balPatch));
         }
       }
 
-      await updateDoc(reqRef, {
-        leaveTypeId: nextLtId,
-        policyId: activePolicy?.id ?? req.policyId,
-        startDate,
-        endDate,
-        startPeriod,
-        endPeriod,
-        totalDays: calc.totalDays,
-        reason,
-        contactInfo,
-        replacementEmployeeId,
-        status: nextStatus,
-        submittedAt:
-          nextStatus === 'pending_head' && !req.submittedAt
-            ? new Date().toISOString()
-            : req.submittedAt,
-        updatedAt: serverTimestamp(),
-      });
+      await runStep('leaveRequests/update', () =>
+        updateDoc(reqRef, {
+          leaveTypeId: nextLtId,
+          policyId: activePolicy?.id ?? req.policyId,
+          startDate,
+          endDate,
+          startPeriod,
+          endPeriod,
+          totalDays: calc.totalDays,
+          reason,
+          contactInfo,
+          replacementEmployeeId,
+          status: nextStatus,
+          submittedAt:
+            nextStatus === 'pending_head' && !req.submittedAt
+              ? new Date().toISOString()
+              : req.submittedAt,
+          updatedAt: serverTimestamp(),
+        }),
+      );
 
       const apId = nextNumericId();
       const actorName = String(caller?.displayName || fbUser.displayName || fbUser.email || 'ผู้ใช้งาน');
-      await setDoc(doc(db, 'leaveApprovals', String(apId)), {
-        id: apId,
-        leaveRequestId: req.id,
-        employeeId: req.employeeId,
-        departmentId: req.departmentId ?? emp.departmentId,
-        ownerUid: req.ownerUid || fbUser.uid,
-        stepLevel: 0,
-        approverUid: fbUser.uid,
-        approverName: actorName.slice(0, 160),
-        approverPosition: isAdminCaller ? 'ผู้ดูแลระบบ' : 'ผู้ยื่นใบลา',
-        action: 'edited',
-        comment: `แก้ไขรายละเอียดใบลา (${lt.nameTh} ${startDate} ถึง ${endDate}, ${calc.totalDays} วัน)`.slice(0, 600),
-        manpowerRemaining: 0,
-        manpowerMinRequired: 0,
-        actedAt: serverTimestamp(),
-      });
+      await runStep('leaveApprovals/create', () =>
+        setDoc(doc(db, 'leaveApprovals', String(apId)), {
+          id: apId,
+          leaveRequestId: req.id,
+          employeeId: req.employeeId,
+          departmentId: req.departmentId ?? emp.departmentId,
+          ownerUid: req.ownerUid || fbUser.uid,
+          stepLevel: 0,
+          approverUid: fbUser.uid,
+          approverName: actorName.trim().slice(0, 160),
+          approverPosition: isAdminCaller ? 'ผู้ดูแลระบบ' : 'ผู้ยื่นใบลา',
+          action: 'edited',
+          comment: `แก้ไขรายละเอียดใบลา (${lt.nameTh} ${startDate} ถึง ${endDate}, ${calc.totalDays} วัน)`.slice(0, 600),
+          manpowerRemaining: 0,
+          manpowerMinRequired: 0,
+          actedAt: serverTimestamp(),
+        }),
+      );
 
       await appendAuditLog(
         'EDIT_LEAVE_REQUEST',
@@ -1513,7 +1584,9 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       const caller = callerSnap.exists() ? callerSnap.data() : null;
       const isAdminCaller =
         isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) || caller?.role === 'admin';
-      const isOwnerDraft = req.ownerUid === fbUser.uid && req.status === 'draft';
+      const isOwnerDraft =
+        (req.ownerUid === fbUser.uid || (caller?.employeeId != null && caller.employeeId === req.employeeId)) &&
+        req.status === 'draft';
 
       if (!isAdminCaller && !isOwnerDraft) {
         return jsonResponse(
@@ -1530,8 +1603,8 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         req.status === 'pending_approver'
       ) {
         const fy = getThaiFiscalYear(req.startDate);
-        const balDocs = await getDocs(
-          query(collection(db, 'leaveBalances'), where('employeeId', '==', req.employeeId), limit(50)),
+        const balDocs = await runStep('leaveBalances/list', () =>
+          getDocs(query(collection(db, 'leaveBalances'), where('employeeId', '==', req.employeeId), limit(50))),
         );
         const balDoc = balDocs.docs.find((d) => {
           const b = d.data() as LeaveBalance;
@@ -1540,9 +1613,13 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         if (balDoc) {
           const b = balDoc.data() as LeaveBalance;
           if (req.status === 'approved') {
-            await updateDoc(balDoc.ref, { usedDays: Math.max(0, b.usedDays - req.totalDays) });
+            await runStep('leaveBalances/update', () =>
+              updateDoc(balDoc.ref, { usedDays: Math.max(0, b.usedDays - req.totalDays) }),
+            );
           } else {
-            await updateDoc(balDoc.ref, { pendingDays: Math.max(0, b.pendingDays - req.totalDays) });
+            await runStep('leaveBalances/update', () =>
+              updateDoc(balDoc.ref, { pendingDays: Math.max(0, b.pendingDays - req.totalDays) }),
+            );
           }
         }
       }
@@ -1552,25 +1629,25 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       ];
 
       if (isAdminCaller) {
-        const apSnaps = await getDocs(
-          query(collection(db, 'leaveApprovals'), where('leaveRequestId', '==', reqId), limit(100)),
+        const apSnaps = await runStep('leaveApprovals/list', () =>
+          getDocs(query(collection(db, 'leaveApprovals'), where('leaveRequestId', '==', reqId), limit(100))),
         );
         for (const d of apSnaps.docs) ops.push((b) => b.delete(d.ref));
 
-        const attSnaps = await getDocs(
-          query(collection(db, 'leaveAttachments'), where('leaveRequestId', '==', reqId), limit(50)),
+        const attSnaps = await runStep('leaveAttachments/list', () =>
+          getDocs(query(collection(db, 'leaveAttachments'), where('leaveRequestId', '==', reqId), limit(50))),
         );
         for (const d of attSnaps.docs) ops.push((b) => b.delete(d.ref));
       } else {
-        const attSnaps = await getDocs(
-          query(collection(db, 'leaveAttachments'), where('ownerUid', '==', fbUser.uid), limit(50)),
+        const attSnaps = await runStep('leaveAttachments/list', () =>
+          getDocs(query(collection(db, 'leaveAttachments'), where('ownerUid', '==', fbUser.uid), limit(50))),
         );
         for (const d of attSnaps.docs) {
           if (Number(d.data().leaveRequestId) === reqId) ops.push((b) => b.delete(d.ref));
         }
       }
 
-      await commitInBatches(ops);
+      await runStep('leaveRequests/delete-commit', () => commitInBatches(ops));
       await appendAuditLog(
         'DELETE_LEAVE_REQUEST',
         'leave_request',
@@ -1723,12 +1800,37 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         employmentStatus: String(body.employmentStatus || 'active'),
         photoUrl: typeof body.photoUrl === 'string' ? body.photoUrl.slice(0, 150000) : (prev.photoUrl || ''),
       };
-      await setDoc(empRef, updated);
-      await setDoc(doc(db, 'employeeContacts', String(empId)), {
-        employeeId: empId,
-        email: String(body.email || '').slice(0, 160),
-        phone: String(body.phone || '').slice(0, 40),
-      });
+      await runStep('employees/update', () => setDoc(empRef, updated));
+      await runStep('employeeContacts/update', () =>
+        setDoc(doc(db, 'employeeContacts', String(empId)), {
+          employeeId: empId,
+          email: String(body.email || '').slice(0, 160),
+          phone: String(body.phone || '').slice(0, 40),
+        }),
+      );
+      if (prev.departmentId !== updated.departmentId) {
+        try {
+          const callerSnap = await getDoc(doc(db, 'userAccounts', fbUser.uid));
+          const caller = callerSnap.exists() ? callerSnap.data() : null;
+          if (
+            isBootstrappedAdminUser(fbUser.email, fbUser.emailVerified) ||
+            caller?.role === 'admin' ||
+            caller?.canManagePermissions === true
+          ) {
+            const linkedAccs = await getDocs(
+              query(collection(db, 'userAccounts'), where('employeeId', '==', empId), limit(20)),
+            );
+            for (const accDoc of linkedAccs.docs) {
+              await updateDoc(accDoc.ref, {
+                departmentId: updated.departmentId,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        } catch {
+          // Non-fatal if caller lacks permission to sync userAccounts
+        }
+      }
       await appendAuditLog('UPDATE_EMPLOYEE', 'employee', prev.employeeCode, `แก้ไขข้อมูลบุคลากร: ${updated.prefix}${updated.firstName} ${updated.lastName}`);
       return jsonResponse({ employee: updated });
     }
@@ -1751,13 +1853,15 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       if (!empSnap.exists()) return jsonResponse({ error: 'ไม่พบข้อมูลบุคลากร' }, 404);
       const emp = empSnap.data() as Employee;
 
-      const [balSnaps, reqSnaps, apSnaps, notifSnaps, accSnaps] = await Promise.all([
-        getDocs(query(collection(db, 'leaveBalances'), where('employeeId', '==', empId), limit(200))),
-        getDocs(query(collection(db, 'leaveRequests'), where('employeeId', '==', empId), limit(500))),
-        getDocs(query(collection(db, 'leaveApprovals'), where('employeeId', '==', empId), limit(500))),
-        getDocs(query(collection(db, 'notifications'), where('targetEmployeeId', '==', empId), limit(200))),
-        getDocs(query(collection(db, 'userAccounts'), where('employeeId', '==', empId), limit(20))),
-      ]);
+      const [balSnaps, reqSnaps, apSnaps, notifSnaps, accSnaps] = await runStep('employees/delete-query', () =>
+        Promise.all([
+          getDocs(query(collection(db, 'leaveBalances'), where('employeeId', '==', empId), limit(200))),
+          getDocs(query(collection(db, 'leaveRequests'), where('employeeId', '==', empId), limit(500))),
+          getDocs(query(collection(db, 'leaveApprovals'), where('employeeId', '==', empId), limit(500))),
+          getDocs(query(collection(db, 'notifications'), where('targetEmployeeId', '==', empId), limit(200))),
+          getDocs(query(collection(db, 'userAccounts'), where('employeeId', '==', empId), limit(20))),
+        ]),
+      );
 
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
         (b) => b.delete(empRef),
@@ -1772,8 +1876,8 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         ops.push((b) => b.delete(reqDoc.ref));
         const reqId = Number(reqDoc.data().id ?? reqDoc.id);
         if (Number.isFinite(reqId) && reqId > 0) {
-          const attSnaps = await getDocs(
-            query(collection(db, 'leaveAttachments'), where('leaveRequestId', '==', reqId), limit(50)),
+          const attSnaps = await runStep('leaveAttachments/list', () =>
+            getDocs(query(collection(db, 'leaveAttachments'), where('leaveRequestId', '==', reqId), limit(50))),
           );
           for (const att of attSnaps.docs) ops.push((b) => b.delete(att.ref));
         }
@@ -1789,7 +1893,7 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
         );
       }
 
-      await commitInBatches(ops);
+      await runStep('employees/delete-commit', () => commitInBatches(ops));
       await appendAuditLog(
         'DELETE_EMPLOYEE',
         'employee',
@@ -1894,10 +1998,12 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       if (!deptSnap.exists()) return jsonResponse({ error: 'ไม่พบกลุ่มงานย่อย' }, 404);
       const dept = deptSnap.data() as Department;
 
-      const [allEmpSnaps, accSnaps] = await Promise.all([
-        getDocs(query(collection(db, 'employees'), where('id', '>=', 0), limit(500))),
-        getDocs(query(collection(db, 'userAccounts'), where('departmentId', '==', deptId), limit(100))),
-      ]);
+      const [allEmpSnaps, accSnaps] = await runStep('departments/delete-query', () =>
+        Promise.all([
+          getDocs(query(collection(db, 'employees'), where('id', '>=', 0), limit(500))),
+          getDocs(query(collection(db, 'userAccounts'), where('departmentId', '==', deptId), limit(100))),
+        ]),
+      );
       const affectedEmpDocs = allEmpSnaps.docs.filter(
         (d) => Number(d.data().departmentId) === deptId,
       );
@@ -1936,7 +2042,7 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       }
       ops.push((b) => b.delete(deptRef));
 
-      await commitInBatches(ops);
+      await runStep('departments/delete-commit', () => commitInBatches(ops));
       await appendAuditLog(
         'DELETE_DEPARTMENT',
         'department',
@@ -2007,8 +2113,8 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       if (!posSnap.exists()) return jsonResponse({ error: 'ไม่พบข้อมูลตำแหน่งงาน' }, 404);
       const pos = posSnap.data() as Position;
 
-      const allEmpSnaps = await getDocs(
-        query(collection(db, 'employees'), where('id', '>=', 0), limit(500)),
+      const allEmpSnaps = await runStep('positions/delete-query', () =>
+        getDocs(query(collection(db, 'employees'), where('id', '>=', 0), limit(500))),
       );
       const affectedEmpDocs = allEmpSnaps.docs.filter(
         (d) => Number(d.data().positionId) === posId,
@@ -2040,7 +2146,7 @@ export async function handleFirebaseApi(input: string, init: RequestInit = {}): 
       }
       ops.push((b) => b.delete(posRef));
 
-      await commitInBatches(ops);
+      await runStep('positions/delete-commit', () => commitInBatches(ops));
       await appendAuditLog(
         'DELETE_POSITION',
         'position',
